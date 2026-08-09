@@ -61,6 +61,16 @@ void event_signal_flush(void)
 {
     if (!g_signal_storage.used) return;
 
+    //
+    // NOTE(RobertMenke): The child inherits a copy of the parent's stdio buffers, and exits through
+    // exit(3), which flushes them. Anything the parent had buffered but not yet written is then
+    // written twice. A terminal is line buffered so this goes unnoticed, but with --verbose
+    // redirected to a file every signal transmission replays a chunk of the parent's earlier
+    // output, which makes the log lie about the order and number of events.
+    //
+
+    fflush(NULL);
+
     pid_t pid = fork();
     if (pid) {
         g_signal_storage.used = 0;
