@@ -331,6 +331,15 @@ int main(int argc, char **argv)
         SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1204, NULL);
     }
 
+    //
+    // NOTE: On macOS 27 the Dock no longer posts the AXExpose notifications that replaced 1204 in Monterey,
+    // so register 1204 there as well. MISSION_CONTROL_CHECK_FOR_EXIT then polls for WindowManager's overlay.
+    //
+
+    if (workspace_is_macos_goldengate()) {
+        SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1204, NULL);
+    }
+
     SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 808, NULL);
     SLSRegisterConnectionNotifyProc(g_connection, connection_handler, 1202, NULL);
 
