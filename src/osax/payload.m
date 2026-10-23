@@ -601,16 +601,17 @@ static inline id current_space_for_display(CFStringRef display_uuid, uint64_t sp
     return nil;
 }
 
-static void do_space_focus(char *message)
+static bool do_space_focus(char *message)
 {
-    if (dock_spaces == nil) return;
+    if (dock_spaces == nil) return false;
 
     uint64_t dest_space_id;
     unpack(dest_space_id);
 
+    bool result = false;
     if (dest_space_id) {
         CFStringRef dest_display = SLSCopyManagedDisplayForSpace(SLSMainConnectionID(), dest_space_id);
-        if (!dest_display) return;
+        if (!dest_display) return false;
 
         id source_space = current_space_for_display(dest_display, dest_space_id);
         uint64_t source_space_id = get_space_id(source_space);
@@ -626,14 +627,19 @@ static void do_space_focus(char *message)
                     SLSHideSpaces(SLSMainConnectionID(), (__bridge CFArrayRef) ns_source_space);
                     SLSManagedDisplaySetCurrentSpace(SLSMainConnectionID(), dest_display, dest_space_id);
                     set_ivar_value(display_space, "_currentSpace", [dest_space retain]);
+                    result = SLSManagedDisplayGetCurrentSpace(SLSMainConnectionID(), dest_display) == dest_space_id;
                     [ns_dest_space release];
                     [ns_source_space release];
                 }
             }
+        } else {
+            result = true;
         }
 
         CFRelease(dest_display);
     }
+
+    return result;
 }
 
 static void do_window_scale(char *message)
@@ -1006,7 +1012,8 @@ static void handle_message(int sockfd, char *message)
         do_handshake(sockfd);
     } break;
     case SA_OPCODE_SPACE_FOCUS: {
-        do_space_focus(message);
+        char result = do_space_focus(message) ? 1 : 0;
+        send(sockfd, &result, 1, 0);
     } break;
     case SA_OPCODE_SPACE_CREATE: {
         do_space_create(message);

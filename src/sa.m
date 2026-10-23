@@ -432,8 +432,16 @@ static bool scripting_addition_send_bytes(char *bytes, int length)
     if (socket_open(&sockfd)) {
         if (socket_connect(sockfd, g_sa_socket_file)) {
             if (send(sockfd, bytes, length, 0) != -1) {
-                recv(sockfd, &dummy, 1, 0);
-                result = true;
+                //
+                // NOTE: A space focus waits for the payload's result byte, so a payload that answers but
+                // cannot switch (patterns a Dock update broke) fails here and space_manager_focus_space
+                // takes the gesture. An older payload sends no byte, which also reads as failure.
+                //
+
+                int received = recv(sockfd, &dummy, 1, 0);
+                result = bytes[sizeof(int16_t)] == SA_OPCODE_SPACE_FOCUS
+                       ? received == 1 && dummy == 1
+                       : true;
             }
         }
 
