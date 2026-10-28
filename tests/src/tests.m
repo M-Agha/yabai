@@ -14,6 +14,7 @@ typedef TEST_SIG(function);
 #include "area.c"
 #include "space_gesture.c"
 #include "window_ordered.c"
+#include "sa_focus_result.c"
 
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
@@ -26,7 +27,9 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_ordered_in_is_tiled_again)                \
     TEST_ENTRY(window_ordered_in_keeps_float)                   \
     TEST_ENTRY(window_reordered_stays_tiled)                    \
-    TEST_ENTRY(window_visible_event_while_still_ordered_out)
+    TEST_ENTRY(window_visible_event_while_still_ordered_out)    \
+    TEST_ENTRY(sa_space_focus_reports_payload_result)           \
+    TEST_ENTRY(sa_other_requests_need_no_result)
 
 static struct {
     char *name;
