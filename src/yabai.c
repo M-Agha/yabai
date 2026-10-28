@@ -23,6 +23,9 @@
 #define MAJOR  7
 #define MINOR  1
 #define PATCH 25
+// A fork build must not report plain v7.1.25: version gates downstream keep
+// the scripting addition unloaded for upstream 7.1.25 on macOS 27.
+#define FORK_SUFFIX "-macos27.1"
 
 struct signal *g_signal_event[SIGNAL_TYPE_COUNT];
 struct process_manager g_process_manager;
@@ -203,7 +206,7 @@ static void parse_arguments(int argc, char **argv)
 
     if ((string_equals(argv[1], VERSION_OPT_LONG)) ||
         (string_equals(argv[1], VERSION_OPT_SHRT))) {
-        fprintf(stdout, "yabai-v%d.%d.%d\n", MAJOR, MINOR, PATCH);
+        fprintf(stdout, "yabai-v%d.%d.%d%s\n", MAJOR, MINOR, PATCH, FORK_SUFFIX);
         exit(EXIT_SUCCESS);
     }
 
