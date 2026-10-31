@@ -1144,6 +1144,7 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
 static EVENT_HANDLER(MOUSE_DOWN)
 {
     if (mission_control_is_active())                     goto out;
+    if (mission_control_enter_if_overlay_is_visible())   goto out;
     if (g_mouse_state.current_action != MOUSE_MODE_NONE) goto out;
 
     CGPoint point = CGEventGetLocation(context);
@@ -1505,6 +1506,12 @@ static EVENT_HANDLER(MISSION_CONTROL_SHOW_DESKTOP)
 static EVENT_HANDLER(MISSION_CONTROL_ENTER)
 {
     if (workspace_is_macos_goldengate()) {
+        //
+        // NOTE: SkyLight 1204 and a mouse down that finds the overlay can both report the same session.
+        // A second enter would start a second exit poll, and with it a second exit.
+        //
+
+        if (mission_control_is_active()) return;
         g_mission_control_overlay_absent_since = 0;
     }
 

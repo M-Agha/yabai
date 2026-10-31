@@ -185,3 +185,20 @@ static bool mission_control_overlay_has_closed(bool overlay_is_visible, uint64_t
     *absent_since = 0;
     return true;
 }
+
+//
+// NOTE: Whether macOS 27 posts SkyLight 1204 when Mission Control opens is not known; Christian-SC26/yabai
+// notices it there by looking for the overlay from event handlers. A window can only be moved in Mission
+// Control with the mouse, so look for the overlay on a mouse down: entering late still runs the correction
+// in MISSION_CONTROL_EXIT for that move.
+//
+
+static bool mission_control_enter_if_overlay_is_visible(void)
+{
+    if (!workspace_is_macos_goldengate()) return false;
+    if (!mission_control_overlay_is_visible(false)) return false;
+
+    debug("%s: overlay is on screen without an enter event\n", __FUNCTION__);
+    event_loop_post(&g_event_loop, MISSION_CONTROL_ENTER, NULL, 0);
+    return true;
+}
