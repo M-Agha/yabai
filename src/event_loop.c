@@ -1504,6 +1504,10 @@ static EVENT_HANDLER(MISSION_CONTROL_SHOW_DESKTOP)
 
 static EVENT_HANDLER(MISSION_CONTROL_ENTER)
 {
+    if (workspace_is_macos_goldengate()) {
+        g_mission_control_overlay_absent_since = 0;
+    }
+
     debug("%s:\n", __FUNCTION__);
     g_mission_control_mode = MISSION_CONTROL_MODE_SHOW;
 
@@ -1517,6 +1521,24 @@ static EVENT_HANDLER(MISSION_CONTROL_ENTER)
 static EVENT_HANDLER(MISSION_CONTROL_CHECK_FOR_EXIT)
 {
     if (!mission_control_is_active()) return;
+
+    if (workspace_is_macos_goldengate()) {
+        //
+        // NOTE: A failed window query says nothing about Mission Control, so it counts as the overlay still
+        // being there and the poll goes on (geirolafs/yabai e94031b4).
+        //
+
+        bool overlay_is_visible = mission_control_overlay_is_visible(true);
+        if (mission_control_overlay_has_closed(overlay_is_visible, read_os_timer(), &g_mission_control_overlay_absent_since)) {
+            event_loop_post(&g_event_loop, MISSION_CONTROL_EXIT, NULL, 0);
+        } else {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                event_loop_post(&g_event_loop, MISSION_CONTROL_CHECK_FOR_EXIT, NULL, 0);
+            });
+        }
+
+        return;
+    }
 
     CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
     int window_count = CFArrayGetCount(window_list);

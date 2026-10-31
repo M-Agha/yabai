@@ -115,3 +115,73 @@ static inline bool mission_control_is_active(void)
 {
     return g_mission_control_mode != MISSION_CONTROL_MODE_INACTIVE;
 }
+
+//
+// NOTE: On macOS 27 Mission Control is drawn by WindowManager, not the Dock (asmvik/yabai#2847), so the
+// Dock window at layer 18 that MISSION_CONTROL_CHECK_FOR_EXIT looks for before Monterey is never there.
+// Christian-SC26/yabai looks for a window of WindowManager or the Dock at layers 16-19 instead.
+//
+
+static bool mission_control_overlay_in_window_list(CFArrayRef window_list)
+{
+    int window_count = CFArrayGetCount(window_list);
+
+    for (int i = 0; i < window_count; ++i) {
+        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
+
+        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
+        if (!layer_ref) continue;
+
+        int layer = 0;
+        CFNumberGetValue(layer_ref, kCFNumberIntType, &layer);
+        if (layer < 16 || layer > 19) continue;
+
+        CFStringRef owner = CFDictionaryGetValue(dictionary, kCGWindowOwnerName);
+        if (!owner) continue;
+
+        if (CFEqual(owner, CFSTR("WindowManager")) || CFEqual(owner, CFSTR("Dock"))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+static bool mission_control_overlay_is_visible(bool on_query_failure)
+{
+    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    if (!window_list) return on_query_failure;
+
+    bool result = mission_control_overlay_in_window_list(window_list);
+    CFRelease(window_list);
+    return result;
+}
+
+//
+// NOTE: Report the exit only once the overlay has been gone for 150ms (Christian-SC26/yabai's value), so that
+// one poll that misses it does not end a Mission Control that is still open: nothing would enter it again.
+//
+
+#define MISSION_CONTROL_EXIT_GRACE_MS 150
+
+static uint64_t g_mission_control_overlay_absent_since;
+
+static bool mission_control_overlay_has_closed(bool overlay_is_visible, uint64_t now, uint64_t *absent_since)
+{
+    if (overlay_is_visible) {
+        *absent_since = 0;
+        return false;
+    }
+
+    if (!*absent_since) {
+        *absent_since = now;
+        return false;
+    }
+
+    if ((now - *absent_since) / 1000000ULL < MISSION_CONTROL_EXIT_GRACE_MS) {
+        return false;
+    }
+
+    *absent_since = 0;
+    return true;
+}
