@@ -44,12 +44,24 @@ bool application_observe(struct application *application)
 {
     if (AXObserverCreate(application->pid, application_notification_handler, &application->observer_ref) == kAXErrorSuccess) {
         for (int i = 0; i < array_count(ax_application_notification); ++i) {
+            uint64_t begin_time = read_os_timer();
             AXError result = AXObserverAddNotification(application->observer_ref, application->ref, ax_application_notification[i], application);
             if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
                 application->notification |= 1 << i;
             } else {
-                if (result == kAXErrorCannotComplete) application->ax_retry = true;
                 debug("%s: error '%s' for application '%s' and notification '%s'\n", __FUNCTION__, ax_error_str[-result], application->name, ax_application_notification_str[i]);
+
+                //
+                // NOTE: The application can not answer right now, and each further call could block for the full messaging timeout.
+                // An application that has not set up its AX server yet fails with the same error, but does so immediately.
+                //
+
+                if (result == kAXErrorCannotComplete) {
+                    float elapsed = (float)(read_os_timer() - begin_time) / (float)read_os_freq();
+                    application->ax_retry = true;
+                    application->ax_timed_out = elapsed >= 0.9f * AX_MESSAGING_TIMEOUT;
+                    break;
+                }
             }
         }
 

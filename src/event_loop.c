@@ -166,28 +166,17 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     //
 
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
-    if (application) { return; } else { application = application_create(process); }
+    if (application) return;
 
-    if (!application_observe(application)) {
-        bool ax_retry = application->ax_retry;
+    application = window_manager_observe_application(process);
+    if (!application) return;
 
-        application_unobserve(application);
-        application_destroy(application);
-        debug("%s: could not observe notifications for %s (%d) (%d)\n", __FUNCTION__, process->name, process->pid, ax_retry);
-
-        if (ax_retry) {
-            __block ProcessSerialNumber psn = process->psn;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                struct process *_process = process_manager_find_process(&g_process_manager, &psn);
-                if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
-            });
-        }
-
-        return;
-    }
+    //
+    // NOTE: The application may have taken a while to answer, so another one could be frontmost by now.
+    //
 
     if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
-        event_loop_post(&g_event_loop, APPLICATION_FRONT_SWITCHED, process, 0);
+        if (application_is_frontmost(application)) event_loop_post(&g_event_loop, APPLICATION_FRONT_SWITCHED, process, 0);
         window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
     }
 

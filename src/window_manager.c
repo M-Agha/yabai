@@ -2757,7 +2757,7 @@ void window_manager_handle_display_add_and_remove(struct space_manager *sm, stru
 void window_manager_init(struct window_manager *wm)
 {
     wm->system_element = AXUIElementCreateSystemWide();
-    AXUIElementSetMessagingTimeout(wm->system_element, 1.0);
+    AXUIElementSetMessagingTimeout(wm->system_element, AX_MESSAGING_TIMEOUT);
 
     wm->ffm_mode = FFM_DISABLED;
     wm->purify_mode = PURIFY_DISABLED;
@@ -2782,19 +2782,66 @@ void window_manager_init(struct window_manager *wm)
     pthread_mutex_init(&wm->window_animations_lock, NULL);
 }
 
+//
+// NOTE: Every attempt that times out blocks the caller for the full messaging timeout, so an application that
+// keeps timing out is tried less and less often. One that fails immediately costs next to nothing, and is
+// most likely still launching.
+//
+
+static float window_manager_observe_retry_delay(struct process *process, bool timed_out)
+{
+    if (!timed_out) return 0.1f;
+
+    if (process->ax_timeout_count < 7) ++process->ax_timeout_count;
+    return min(0.1f * (1 << process->ax_timeout_count), 10.0f);
+}
+
+//
+// NOTE: Returns NULL if the application could not be observed. If that is because it could not answer the AX API,
+// an APPLICATION_LAUNCHED event is posted later to try again, until it answers or terminates.
+//
+
+struct application *window_manager_observe_application(struct process *process)
+{
+    struct application *application = application_create(process);
+    if (application_observe(application)) return application;
+
+    bool ax_retry = application->ax_retry;
+    bool ax_timed_out = application->ax_timed_out;
+
+    application_unobserve(application);
+    application_destroy(application);
+    debug("%s: could not observe notifications for %s (%d) (%d)\n", __FUNCTION__, process->name, process->pid, ax_retry);
+
+    if (ax_retry) {
+        float delay = window_manager_observe_retry_delay(process, ax_timed_out);
+        __block ProcessSerialNumber psn = process->psn;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            struct process *_process = process_manager_find_process(&g_process_manager, &psn);
+            if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
+        });
+    }
+
+    return NULL;
+}
+
 void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     table_for (struct process *process, g_process_manager.process, {
         if (workspace_application_is_observable(process)) {
-            struct application *application = application_create(process);
+            struct application *application = window_manager_observe_application(process);
 
-            if (application_observe(application)) {
+            if (application) {
                 window_manager_add_application(wm, application);
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
-            } else {
-                application_unobserve(application);
-                application_destroy(application);
+            } else if (process->pid == g_process_manager.front_pid) {
+
+                //
+                // NOTE: The system will not tell us that this application is frontmost, because it already is.
+                //
+
+                window_manager_add_lost_front_switched_event(wm, process->pid);
             }
         } else {
             debug("%s: %s (%d) is not observable, subscribing to activationPolicy changes\n", __FUNCTION__, process->name, process->pid);

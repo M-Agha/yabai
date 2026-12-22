@@ -3,6 +3,7 @@ unsigned int __src_osax_payload_len;
 unsigned char __src_osax_loader[1];
 unsigned int __src_osax_loader_len;
 
+#include "ax_seam.h"
 #include "../../src/manifest.m"
 
 #define TEST_SIG(name) bool test_##name(void)
@@ -16,6 +17,7 @@ typedef TEST_SIG(function);
 #include "window_ordered.c"
 #include "sa_focus_result.c"
 #include "mission_control_overlay.c"
+#include "application_retry.c"
 
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
@@ -32,7 +34,14 @@ typedef TEST_SIG(function);
     TEST_ENTRY(sa_space_focus_reports_payload_result)           \
     TEST_ENTRY(sa_other_requests_need_no_result)                \
     TEST_ENTRY(mission_control_overlay_on_macos27)              \
-    TEST_ENTRY(mission_control_exit_waits_for_the_grace_period)
+    TEST_ENTRY(mission_control_exit_waits_for_the_grace_period) \
+    TEST_ENTRY(busy_app_at_start_is_tracked_once_it_answers)    \
+    TEST_ENTRY(busy_launched_app_is_tracked_once_it_answers)    \
+    TEST_ENTRY(busy_front_app_at_start_gets_the_focus)          \
+    TEST_ENTRY(busy_front_app_left_by_then_gets_no_focus)       \
+    TEST_ENTRY(busy_app_that_exits_is_not_tried_again)          \
+    TEST_ENTRY(retry_delay_grows_with_each_timeout)             \
+    TEST_ENTRY(retry_delay_stays_short_after_a_fast_failure)
 
 static struct {
     char *name;
@@ -43,6 +52,8 @@ static struct {
 
 int main(int argc, char **argv)
 {
+    if (argc == 2) return test_helper_main(argv[1]);
+
     int succeeded = 0;
     int failed = 0;
     int total = array_count(tests);
