@@ -84,6 +84,7 @@ struct application
     bool is_hidden;
     bool ax_retry;
     bool ax_timed_out;
+    bool has_lost_window;
     int open_menus;
 };
 

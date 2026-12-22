@@ -1472,6 +1472,19 @@ struct window **window_manager_find_application_windows(struct window_manager *w
     return window_list;
 }
 
+//
+// NOTE: An application is removed from the list once when it terminates, so it must not be in there twice.
+//
+
+static void window_manager_refresh_application_later(struct window_manager *wm, struct application *application)
+{
+    for (int i = 0; i < buf_len(wm->applications_to_refresh); ++i) {
+        if (wm->applications_to_refresh[i] == application) return;
+    }
+
+    buf_push(wm->applications_to_refresh, application);
+}
+
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules)
 {
     struct window *window = window_create(application, window_ref, window_id);
@@ -1494,6 +1507,13 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
 
     if (!window_observe(window)) {
         debug("%s: could not observe %s %d\n", __FUNCTION__, window->application->name, window->id);
+
+        //
+        // NOTE: The application was too busy to answer. The system will not report this window again, so look for it later.
+        //
+
+        if (application->has_lost_window) window_manager_refresh_application_later(wm, application);
+
         window_manager_remove_lost_focused_event(wm, window->id);
         window_unobserve(window);
         window_destroy(window);
@@ -1650,6 +1670,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
     uint32_t *global_window_list = window_manager_existing_application_window_list(application, &global_window_count);
     if (!global_window_list) return result;
 
+    application->has_lost_window = false;
     CFArrayRef window_list_ref = application_window_list(application);
     int window_count = window_list_ref ? CFArrayGetCount(window_list_ref) : 0;
 
@@ -1762,7 +1783,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
 
             if (ts_buf_len(app_window_list) > 0) {
                 debug("%s: workaround failed to resolve all windows for %s\n", __FUNCTION__, application->name);
-                buf_push(wm->applications_to_refresh, application);
+                window_manager_refresh_application_later(wm, application);
             } else {
                 debug("%s: workaround resolved all windows for %s\n", __FUNCTION__, application->name);
             }
@@ -1783,7 +1804,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                 result = true;
             }
         }
-    } else if (refresh_index != -1) {
+    } else if (refresh_index != -1 && !application->has_lost_window) {
         debug("%s: all windows for %s are now resolved\n", __FUNCTION__, application->name);
         buf_del(wm->applications_to_refresh, refresh_index);
         result = true;

@@ -389,3 +389,88 @@ TEST_FUNC(window_scan_goes_past_unknown_elements,
     }
     if (process) test_answering_app_free(process);
 });
+
+// The app answers until yabai observes the window. The window is made up from the app's own element.
+static struct window *test_add_window_while_app_hangs(struct application *application)
+{
+    g_test_seam.stop_pid = application->pid;
+    CFRetain(application->ref);
+    struct window *window = window_manager_create_and_add_window(&g_space_manager, &g_window_manager, application, application->ref, TEST_FAKE_WINDOW_ID, false);
+    ts_reset();
+    return window;
+}
+
+TEST_FUNC(window_of_an_app_that_hangs_is_looked_for_later,
+{
+    struct process *process = test_busy_app();
+    struct application *application = process ? test_answering_app(process) : NULL;
+    TEST_CHECK(application != NULL, true);
+    if (application) {
+        TEST_CHECK(buf_len(g_window_manager.applications_to_refresh), 0);
+        TEST_CHECK(test_add_window_while_app_hangs(application) == NULL, true);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_refresh), 1);
+
+        // A second entry would outlive the app: only one is removed when it terminates.
+        kill(process->pid, SIGCONT);
+        TEST_CHECK(test_add_window_while_app_hangs(application) == NULL, true);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_refresh), 1);
+    }
+    if (process) test_answering_app_free(process);
+});
+
+// All windows but the last are tracked already, and yabai counts as many as the app reports.
+static void test_refresh_lost_window(struct process *process, struct application *application, bool *kept, bool *resolved)
+{
+    int count = 0;
+    application->connection = 0;
+    window_manager_existing_application_window_list(application, &count);
+    ts_reset();
+    if (!count) return;
+
+    struct window tracked;
+    memset(&tracked, 0, sizeof(struct window));
+    for (int i = 0; i < count - 1; ++i) {
+        uint32_t window_id = TEST_FAKE_WINDOW_ID + i;
+        table_add(&g_window_manager.window, &window_id, &tracked);
+    }
+
+    uint32_t lost_id = TEST_FAKE_WINDOW_ID + count - 1;
+    buf_push(g_window_manager.applications_to_refresh, application);
+    g_test_seam.fake_window_count = count;
+    g_test_seam.stop_pid = process->pid;
+    bool result = window_manager_add_existing_application_windows(&g_space_manager, &g_window_manager, application, 0);
+    ts_reset();
+    *kept = !result && !window_manager_find_window(&g_window_manager, lost_id) && buf_len(g_window_manager.applications_to_refresh) == 1;
+
+    kill(process->pid, SIGCONT);
+    *resolved = test_run_until(^{
+        bool done = window_manager_add_existing_application_windows(&g_space_manager, &g_window_manager, application, 0);
+        ts_reset();
+        return done;
+    }) && buf_len(g_window_manager.applications_to_refresh) == 0;
+    g_test_seam.fake_window_count = 0;
+
+    struct window *window = window_manager_find_window(&g_window_manager, lost_id);
+    *resolved = *resolved && window;
+    if (window) {
+        window_unobserve(window);
+        window_destroy(window);
+    }
+
+    for (int i = 0; i < count; ++i) window_manager_remove_window(&g_window_manager, TEST_FAKE_WINDOW_ID + i);
+}
+
+TEST_FUNC(window_still_lost_keeps_being_looked_for,
+{
+    struct process *process = test_busy_app();
+    struct application *application = process ? test_answering_app(process) : NULL;
+    TEST_CHECK(application != NULL, true);
+    if (application) {
+        bool kept = false;
+        bool resolved = false;
+        test_refresh_lost_window(process, application, &kept, &resolved);
+        TEST_CHECK(kept, true);
+        TEST_CHECK(resolved, true);
+    }
+    if (process) test_answering_app_free(process);
+});

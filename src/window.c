@@ -11,6 +11,7 @@ bool window_observe(struct window *window)
         if (result == kAXErrorSuccess || result == kAXErrorNotificationAlreadyRegistered) {
             window->notification |= 1 << i;
         } else {
+            if (result == kAXErrorCannotComplete) window->application->has_lost_window = true;
             debug("%s: %s failed with error %s\n", __FUNCTION__, ax_window_notification_str[i], ax_error_str[-result]);
         }
     }
