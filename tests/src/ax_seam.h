@@ -22,20 +22,25 @@ static struct
     int notification_timeouts;
     int notification_removals;
     int attribute_timeouts;
-    int invalid_elements;
+    int scan_elements;
     int retry_count;
     int retry_delay_ms[16];
     int64_t dispatch_delta;
+
+    // Events left in the queue for a process that a termination before them has freed.
+    int events_of_freed_process;
 
     // The app hangs right before this registration, counted by notification_calls.
     int stop_at_call;
     pid_t stop_pid;
 
-    // The app answers again after 5 timeouts: a scan that does not stop would take hours.
+    // The app answers again after this many timeouts of an attribute.
+    int continue_at_timeout;
     pid_t continue_pid;
 
-    // Every registration fails with this error.
+    // Every registration, or every read of the app's list of windows, fails with this error.
     AXError notification_error;
+    AXError window_list_error;
 
     // The windows the app reports, the ones the window server knows, and the one that only
     // the scan of element ids finds.
@@ -44,8 +49,13 @@ static struct
     uint64_t scan_element_id;
     uint32_t scan_window_id;
 
+    // No other element of the scan exists, and the app is not asked.
+    bool made_up_scan;
+
+    // The frontmost app, and what happens right after yabai asked for it the next time.
     bool fake_front;
     ProcessSerialNumber front_psn;
+    void (^after_front_query)(void);
 } g_test_seam;
 
 // One element for each made up window: another reference to the app's own element, so that the
@@ -75,6 +85,8 @@ static uint32_t test_window_for_element(AXUIElementRef ref)
     }
     return 0;
 }
+
+static AXUIElementRef g_test_missing_element;
 
 static void test_seam_reset(void)
 {
@@ -112,7 +124,17 @@ static AXError test_AXObserverRemoveNotification(AXObserverRef observer, AXUIEle
 
 static AXError test_AXUIElementCopyAttributeValue(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value)
 {
+    if (element == g_test_missing_element) return kAXErrorInvalidUIElement;
+    if (g_test_seam.window_list_error && CFEqual(attribute, kAXWindowsAttribute)) return g_test_seam.window_list_error;
+
+    AXError result = AXUIElementCopyAttributeValue(element, attribute, value);
+    if (result == kAXErrorCannotComplete) {
+        if (++g_test_seam.attribute_timeouts == g_test_seam.continue_at_timeout) kill(g_test_seam.continue_pid, SIGCONT);
+        return result;
+    }
+
     if (g_test_seam.app_windows.count && CFEqual(attribute, kAXWindowsAttribute)) {
+        if (result == kAXErrorSuccess) CFRelease(*value);
         pid_t pid = 0;
         AXUIElementGetPid(element, &pid);
         CFMutableArrayRef list = CFArrayCreateMutable(NULL, 0, &kCFTypeArrayCallBacks);
@@ -121,12 +143,6 @@ static AXError test_AXUIElementCopyAttributeValue(AXUIElementRef element, CFStri
         }
         *value = list;
         return kAXErrorSuccess;
-    }
-
-    AXError result = AXUIElementCopyAttributeValue(element, attribute, value);
-    if (result == kAXErrorInvalidUIElement) ++g_test_seam.invalid_elements;
-    if (result == kAXErrorCannotComplete && ++g_test_seam.attribute_timeouts == 5 && g_test_seam.continue_pid) {
-        kill(g_test_seam.continue_pid, SIGCONT);
     }
 
     if (result == kAXErrorSuccess && CFEqual(attribute, kAXRoleAttribute) && test_window_for_element(element)) {
@@ -154,8 +170,12 @@ AXUIElementRef test_AXUIElementCreateWithRemoteToken(CFDataRef data)
     uint64_t element_id;
     memcpy(&pid, CFDataGetBytePtr(data), sizeof(pid));
     memcpy(&element_id, CFDataGetBytePtr(data) + 0xc, sizeof(element_id));
-    if (!g_test_seam.scan_window_id || element_id != g_test_seam.scan_element_id) return test_real_AXUIElementCreateWithRemoteToken(data);
-    return CFRetain(test_element_for_window(pid, g_test_seam.scan_window_id));
+    ++g_test_seam.scan_elements;
+    if (g_test_seam.scan_window_id && element_id == g_test_seam.scan_element_id) return CFRetain(test_element_for_window(pid, g_test_seam.scan_window_id));
+    if (!g_test_seam.made_up_scan) return test_real_AXUIElementCreateWithRemoteToken(data);
+
+    if (!g_test_missing_element) g_test_missing_element = test_real_AXUIElementCreateWithRemoteToken(data);
+    return CFRetain(g_test_missing_element);
 }
 #define _AXUIElementCreateWithRemoteToken test_AXUIElementCreateWithRemoteToken
 
@@ -230,6 +250,10 @@ OSStatus test_SLPSGetFrontProcess(ProcessSerialNumber *psn)
 {
     if (!g_test_seam.fake_front) return test_real_SLPSGetFrontProcess(psn);
     *psn = g_test_seam.front_psn;
+
+    void (^after)(void) = g_test_seam.after_front_query;
+    g_test_seam.after_front_query = NULL;
+    if (after) after();
     return noErr;
 }
 #define _SLPSGetFrontProcess test_SLPSGetFrontProcess

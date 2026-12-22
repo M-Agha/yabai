@@ -68,6 +68,17 @@ static void test_helper_kill(void)
     g_test_helper = 0;
 }
 
+// The app that a test is about. The process and the application that yabai keeps for it are freed
+// when it exits, which the system can report whenever events are handled: look them up again.
+static struct
+{
+    pid_t pid;
+    ProcessSerialNumber psn;
+} g_test_app;
+
+static struct process *test_process(void) { return process_manager_find_process(&g_process_manager, &g_test_app.psn); }
+static struct application *test_application(void) { return window_manager_find_application(&g_window_manager, g_test_app.pid); }
+
 static void test_retry_init(void)
 {
     static bool initialized;
@@ -95,7 +106,9 @@ static void test_retry_init(void)
     }
 
     test_seam_reset();
+    memset(&g_test_app, 0, sizeof(g_test_app));
     memset(&g_window_manager.focused_window_psn, 0, sizeof(ProcessSerialNumber));
+    g_process_manager.front_pid = 0;
 }
 
 // Runs the main run loop once and handles what it queued. Returns the number of launched events.
@@ -114,8 +127,15 @@ static int test_run_once(void)
         switch (next->type) {
         default: break;
         case APPLICATION_LAUNCHED:       ++launched; EVENT_HANDLER_APPLICATION_LAUNCHED(next->context, 0); break;
-        case APPLICATION_TERMINATED:     EVENT_HANDLER_APPLICATION_TERMINATED(next->context, 0);           break;
         case APPLICATION_FRONT_SWITCHED: EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(next->context, 0);       break;
+        case APPLICATION_TERMINATED:
+            for (struct event *later = next->next; later; later = later->next) {
+                if (later->context != next->context) continue;
+                later->type = WINDOW_CREATED; // not handled here
+                ++g_test_seam.events_of_freed_process;
+            }
+            EVENT_HANDLER_APPLICATION_TERMINATED(next->context, 0);
+            break;
         }
         ts_reset();
     }
@@ -148,57 +168,12 @@ static bool test_helper_continue(void)
     return answers;
 }
 
-// A helper that answers the AX API and is known to the process manager, but not observed yet.
-static struct process *test_app(void)
-{
-    test_retry_init();
-
-    if (!AXIsProcessTrusted()) {
-        printf("                   the terminal needs Accessibility for this test\n");
-        return NULL;
-    }
-
-    __block ProcessSerialNumber psn;
-    struct process *process = NULL;
-    if (test_helper_spawn("--helper") && test_helper_continue() &&
-        test_run_until(^{ return (bool) (GetProcessForPID(g_test_helper, &psn) == noErr); })) {
-        process = process_create(psn, g_test_helper);
-    }
-
-    if (!process) {
-        printf("                   the helper app did not start\n");
-        test_helper_kill();
-        return NULL;
-    }
-
-    [(id) process->ns_application release];
-    process->ns_application = [[test_regular_application alloc] init];
-    table_add(&g_process_manager.process, &process->psn, process);
-    return process;
-}
-
-// The same, hung by now.
-static struct process *test_busy_app(void)
-{
-    struct process *process = test_app();
-    if (process) test_helper_stop();
-    return process;
-}
-
-// The same, observed. It has no window yet.
-static struct application *test_observed_app(void)
-{
-    struct process *process = test_app();
-    if (!process) return NULL;
-
-    EVENT_HANDLER_APPLICATION_LAUNCHED(process, 0);
-    test_run_until(^{ return (bool) (window_manager_find_application(&g_window_manager, process->pid) != NULL); });
-    return window_manager_find_application(&g_window_manager, process->pid);
-}
-
 static void test_app_free(void)
 {
     test_helper_kill();
+
+    // Nothing that is still queued may reach what is freed here.
+    while (g_event_loop.head->next) g_event_loop.head = g_event_loop.head->next;
 
     table_for (struct process *process, g_process_manager.process, {
         struct application *application = window_manager_find_application(&g_window_manager, process->pid);
@@ -227,15 +202,105 @@ static void test_app_free(void)
     ts_reset();
 }
 
+// A helper that answers the AX API and is known to the process manager, but not observed yet.
+static bool test_app(void)
+{
+    test_retry_init();
+
+    if (!AXIsProcessTrusted()) {
+        printf("                   the terminal needs Accessibility for this test\n");
+        return false;
+    }
+
+    __block ProcessSerialNumber psn;
+    struct process *process = NULL;
+    if (test_helper_spawn("--helper") && test_helper_continue() &&
+        test_run_until(^{ return (bool) (GetProcessForPID(g_test_helper, &psn) == noErr); })) {
+        process = process_create(psn, g_test_helper);
+    }
+
+    if (!process) {
+        printf("                   the helper app did not start\n");
+        test_app_free();
+        return false;
+    }
+
+    g_test_app.pid = process->pid;
+    g_test_app.psn = process->psn;
+    [(id) process->ns_application release];
+    process->ns_application = [[test_regular_application alloc] init];
+    table_add(&g_process_manager.process, &process->psn, process);
+    return true;
+}
+
+// The same, hung by now.
+static bool test_busy_app(void)
+{
+    if (!test_app()) return false;
+    test_helper_stop();
+    return true;
+}
+
+// The events of the app, handled as the event loop would.
+static void test_launched(void)
+{
+    struct process *process = test_process();
+    if (process) EVENT_HANDLER_APPLICATION_LAUNCHED(process, 0);
+    ts_reset();
+}
+
+static void test_front_switched(void)
+{
+    struct process *process = test_process();
+    if (process) EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(process, 0);
+    ts_reset();
+}
+
+// The app, observed. It has no window yet.
+static bool test_observed_app(void)
+{
+    if (!test_app()) return false;
+
+    test_launched();
+    if (test_run_until(^{ return (bool) (test_application() != NULL); })) return true;
+
+    printf("                   the helper app was not observed\n");
+    test_app_free();
+    return false;
+}
+
+// Another app, tracked already. It does not exist, so every AX call to it fails at once.
+static ProcessSerialNumber test_other_app(void)
+{
+    struct process *process = malloc(sizeof(struct process));
+    memset(process, 0, sizeof(struct process));
+    process->name = strdup("other");
+    process->pid = 0x7ffffff0;
+    process->psn.lowLongOfPSN = 0x7ffffff0;
+    table_add(&g_process_manager.process, &process->psn, process);
+    window_manager_add_application(&g_window_manager, application_create(process));
+    return process->psn;
+}
+
+// What the system tells yabai's main thread, which queues it for the event loop.
+static void test_system_reports(UInt32 kind, ProcessSerialNumber psn)
+{
+    EventRef event;
+    CreateEvent(NULL, kEventClassApplication, kind, 0, kEventAttributeNone, &event);
+    SetEventParameter(event, kEventParamProcessID, typeProcessSerialNumber, sizeof(psn), &psn);
+    process_handler(NULL, event, &g_process_manager);
+    ReleaseEvent(event);
+}
+
 #define TEST_WINDOW_A 0x7fff0001
 #define TEST_WINDOW_B 0x7fff0002
 
 static void test_add_window(struct test_window_list *list, uint32_t id) { list->id[list->count++] = id; }
 static bool test_has_window(uint32_t id) { return window_manager_find_window(&g_window_manager, id) != NULL; }
 static int test_queue_length(void) { return buf_len(g_window_manager.applications_to_refresh); }
-static bool test_is_tracked(pid_t pid) { return window_manager_find_application(&g_window_manager, pid) != NULL; }
-static bool test_has_lost_front(pid_t pid) { return window_manager_find_lost_front_switched_event(&g_window_manager, pid); }
-static bool test_has_focus(struct process *process) { return psn_equals(&g_window_manager.focused_window_psn, &process->psn); }
+static bool test_is_tracked(void) { return test_application() != NULL; }
+static bool test_has_lost_front(void) { return window_manager_find_lost_front_switched_event(&g_window_manager, g_test_app.pid); }
+static bool test_has_focus(ProcessSerialNumber psn) { return psn_equals(&g_window_manager.focused_window_psn, &psn); }
 
 static void test_begin(void)
 {
@@ -243,51 +308,83 @@ static void test_begin(void)
     ts_reset();
 }
 
+// The app is frontmost, and was when yabai started.
+static void test_make_front(void)
+{
+    g_test_seam.fake_front = true;
+    g_test_seam.front_psn = g_test_app.psn;
+    g_process_manager.front_pid = g_test_app.pid;
+}
+
 // Continues the helper and returns whether yabai then tracks it, with every queued event handled.
-static bool test_continue_until_tracked(struct process *process)
+static bool test_continue_until_tracked(void)
 {
     kill(g_test_helper, SIGCONT);
-    bool tracked = test_run_until(^{ return test_is_tracked(process->pid); });
+    bool tracked = test_run_until(^{ return test_is_tracked(); });
     test_run_once();
     return tracked;
 }
 
-TEST_FUNC(busy_app_at_start_is_tracked_once_it_answers,
+// The hung app answers again once this many reads of an attribute timed out.
+static void test_continue_at_timeout(int timeout)
 {
-    struct process *process = test_busy_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
+    g_test_seam.attribute_timeouts = 0;
+    g_test_seam.continue_at_timeout = timeout;
+    g_test_seam.continue_pid = g_test_helper;
+}
+
+TEST_FUNC(app_that_answers_at_start_has_its_windows,
+{
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         test_begin();
-        TEST_CHECK(test_is_tracked(process->pid), false);
+        TEST_CHECK(test_is_tracked(), true);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(g_test_seam.retry_count, 0);
+        test_app_free();
+    }
+});
+
+TEST_FUNC(busy_app_at_start_is_tracked_once_it_answers,
+{
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        test_begin();
+        TEST_CHECK(test_is_tracked(), false);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), false);
+
+        // It is in the background. The system reports it when that changes, so nothing was lost.
+        TEST_CHECK(test_has_lost_front(), false);
 
         // It hangs, so the first call that says so must be the last one of the attempt.
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(g_test_seam.notification_calls, 1);
 
-        bool tracked = test_continue_until_tracked(process);
+        bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
-
-        // Another app is frontmost, and was when yabai started.
-        TEST_CHECK(test_has_focus(process), false);
+        TEST_CHECK(test_has_focus(g_test_app.psn), false);
         test_app_free();
     }
 });
 
 TEST_FUNC(busy_launched_app_is_tracked_once_it_answers,
 {
-    struct process *process = test_busy_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
-        EVENT_HANDLER_APPLICATION_LAUNCHED(process, 0);
-        TEST_CHECK(test_is_tracked(process->pid), false);
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_launched();
+        TEST_CHECK(test_is_tracked(), false);
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(g_test_seam.notification_calls, 1);
 
-        bool tracked = test_continue_until_tracked(process);
+        bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
         test_app_free();
     }
@@ -296,36 +393,91 @@ TEST_FUNC(busy_launched_app_is_tracked_once_it_answers,
 // The app that is frontmost at yabai's start never causes a front switched event.
 TEST_FUNC(busy_front_app_at_start_gets_the_focus,
 {
-    struct process *process = test_busy_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
-        g_test_seam.fake_front = true;
-        g_test_seam.front_psn = process->psn;
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_make_front();
         test_begin();
-        TEST_CHECK(test_has_focus(process), false);
+        TEST_CHECK(test_has_focus(g_test_app.psn), false);
 
-        bool tracked = test_continue_until_tracked(process);
+        bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
-        TEST_CHECK(test_has_focus(process), true);
+        TEST_CHECK(test_has_focus(g_test_app.psn), true);
         test_app_free();
     }
 });
 
 TEST_FUNC(busy_front_app_left_by_then_gets_no_focus,
 {
-    struct process *process = test_busy_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
-        g_test_seam.fake_front = true;
-        g_test_seam.front_psn = process->psn;
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_make_front();
         test_begin();
-        TEST_CHECK(test_has_lost_front(process->pid), true);
+        TEST_CHECK(test_has_lost_front(), true);
         g_test_seam.front_psn.lowLongOfPSN = 0;
 
-        bool tracked = test_continue_until_tracked(process);
+        bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
-        TEST_CHECK(test_has_focus(process), false);
-        TEST_CHECK(test_has_lost_front(process->pid), false);
+        TEST_CHECK(test_has_focus(g_test_app.psn), false);
+        TEST_CHECK(test_has_lost_front(), false);
+        test_app_free();
+    }
+});
+
+// The system reports the front switch of an app that is launched, so no event was lost.
+TEST_FUNC(front_app_with_no_lost_event_gets_no_replay,
+{
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_make_front();
+        test_launched();
+        test_run_once();
+        TEST_CHECK(test_is_tracked(), true);
+        TEST_CHECK(test_has_focus(g_test_app.psn), false);
+        test_app_free();
+    }
+});
+
+// The main thread can queue an event while the event loop handles the launch. These two come right
+// after yabai saw that the app is frontmost, which is as late as they can still be a surprise.
+TEST_FUNC(front_app_that_exits_during_its_launch_is_not_used_again,
+{
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_make_front();
+        test_front_switched();
+        TEST_CHECK(test_has_lost_front(), true);
+
+        g_test_seam.after_front_query = ^{ test_system_reports(kEventAppTerminated, g_test_app.psn); };
+        test_launched();
+        TEST_CHECK(test_has_focus(g_test_app.psn), true);
+
+        test_run_once();
+        TEST_CHECK(test_is_tracked(), false);
+        TEST_CHECK(g_test_seam.events_of_freed_process, 0);
+        test_app_free();
+    }
+});
+
+TEST_FUNC(newer_front_switch_during_a_launch_wins,
+{
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        ProcessSerialNumber other = test_other_app();
+        test_make_front();
+        test_front_switched();
+        TEST_CHECK(test_has_lost_front(), true);
+
+        g_test_seam.after_front_query = ^{ test_system_reports(kEventAppFrontSwitched, other); };
+        test_launched();
+        TEST_CHECK(test_has_focus(g_test_app.psn), true);
+
+        test_run_once();
+        TEST_CHECK(test_has_focus(other), true);
         test_app_free();
     }
 });
@@ -333,18 +485,17 @@ TEST_FUNC(busy_front_app_left_by_then_gets_no_focus,
 // A dead app fails every AX call at once, so it would be tried every 0.1 s for good.
 TEST_FUNC(busy_app_that_exits_is_not_tried_again,
 {
-    struct process *process = test_busy_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
-        pid_t pid = process->pid;
-        __block ProcessSerialNumber psn = process->psn;
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_make_front();
         test_begin();
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
-        TEST_CHECK(test_has_lost_front(pid), true);
+        TEST_CHECK(test_has_lost_front(), true);
         test_helper_kill();
 
         // The system's own terminated event ends it; the process is freed when it is handled.
-        bool forgotten = test_run_until(^{ return (bool) (process_manager_find_process(&g_process_manager, &psn) == NULL); });
+        bool forgotten = test_run_until(^{ return (bool) (test_process() == NULL); });
         TEST_CHECK(forgotten, true);
 
         // Only a clock can say that nothing more comes. One second is ten times the delay.
@@ -354,7 +505,7 @@ TEST_FUNC(busy_app_that_exits_is_not_tried_again,
         TEST_CHECK(launched, 0);
 
         // Another app may get its pid.
-        TEST_CHECK(test_has_lost_front(pid), false);
+        TEST_CHECK(test_has_lost_front(), false);
         test_app_free();
     }
 });
@@ -362,9 +513,9 @@ TEST_FUNC(busy_app_that_exits_is_not_tried_again,
 // Each attempt is caused by the one before it: nothing but the run loop turns here.
 TEST_FUNC(retry_delay_grows_with_each_timeout,
 {
-    struct process *process = test_busy_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_begin();
         bool retried = test_run_until(^{ return (bool) (g_test_seam.retry_count >= 4); });
         TEST_CHECK(retried, true);
@@ -374,20 +525,50 @@ TEST_FUNC(retry_delay_grows_with_each_timeout,
         TEST_CHECK(g_test_seam.retry_delay_ms[2], 800);
         TEST_CHECK(g_test_seam.retry_delay_ms[3], 1600);
 
-        // A fast failure in between is retried soon, and the next timeout goes on from where it was.
-        int delay = 1000 * window_manager_observe_retry_delay(process, false);
-        TEST_CHECK(delay, 100);
-        delay = 1000 * window_manager_observe_retry_delay(process, true);
-        TEST_CHECK(delay, 3200);
-        delay = 1000 * window_manager_observe_retry_delay(process, true);
-        TEST_CHECK(delay, 6400);
-
-        // An app that hangs for hours: a shift by the number of timeouts wraps around after 31.
-        for (int i = 0; i < 100; ++i) {
+        struct process *process = test_process();
+        TEST_CHECK(process != NULL, true);
+        if (process) {
+            // A fast failure in between is retried soon, and the next timeout goes on from where it was.
+            int delay = 1000 * window_manager_observe_retry_delay(process, false);
+            TEST_CHECK(delay, 100);
             delay = 1000 * window_manager_observe_retry_delay(process, true);
-            if (delay != 10000) break;
+            TEST_CHECK(delay, 3200);
+            delay = 1000 * window_manager_observe_retry_delay(process, true);
+            TEST_CHECK(delay, 6400);
+
+            // An app that hangs for hours: a shift by the number of timeouts wraps around after 31.
+            for (int i = 0; i < 100; ++i) {
+                delay = 1000 * window_manager_observe_retry_delay(process, true);
+                if (delay != 10000) break;
+            }
+            TEST_CHECK(delay, 10000);
         }
-        TEST_CHECK(delay, 10000);
+        test_app_free();
+    }
+});
+
+// The app has hung for minutes, so the count is at its bound. The test plays the retries itself
+// instead of waiting for them.
+TEST_FUNC(retry_goes_on_at_the_longest_delay,
+{
+    bool ready = test_busy_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_process()->ax_timeout_count = 7;
+        test_begin();
+        TEST_CHECK(g_test_seam.retry_count, 1);
+        TEST_CHECK(g_test_seam.retry_delay_ms[0], 10000);
+
+        test_launched();
+        TEST_CHECK(g_test_seam.notification_timeouts, 2);
+        TEST_CHECK(g_test_seam.retry_count, 2);
+        TEST_CHECK(g_test_seam.retry_delay_ms[1], 10000);
+        TEST_CHECK(test_is_tracked(), false);
+
+        bool answers = test_helper_continue();
+        TEST_CHECK(answers, true);
+        test_launched();
+        TEST_CHECK(test_is_tracked(), true);
         test_app_free();
     }
 });
@@ -419,12 +600,12 @@ TEST_FUNC(retry_delay_stays_short_after_a_fast_failure,
 
 TEST_FUNC(app_that_can_not_be_observed_is_not_retried,
 {
-    struct process *process = test_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         g_test_seam.notification_error = kAXErrorNotificationUnsupported;
         test_begin();
-        TEST_CHECK(test_is_tracked(process->pid), false);
+        TEST_CHECK(test_is_tracked(), false);
         TEST_CHECK(g_test_seam.notification_calls, 7);
         TEST_CHECK(g_test_seam.retry_count, 0);
         test_app_free();
@@ -433,13 +614,13 @@ TEST_FUNC(app_that_can_not_be_observed_is_not_retried,
 
 TEST_FUNC(app_that_hangs_half_way_is_retried,
 {
-    struct process *process = test_app();
-    TEST_CHECK(process != NULL, true);
-    if (process) {
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         g_test_seam.stop_pid = g_test_helper;
         g_test_seam.stop_at_call = 4;
         test_begin();
-        TEST_CHECK(test_is_tracked(process->pid), false);
+        TEST_CHECK(test_is_tracked(), false);
         TEST_CHECK(g_test_seam.notification_calls, 4);
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(g_test_seam.retry_count, 1);
@@ -447,39 +628,42 @@ TEST_FUNC(app_that_hangs_half_way_is_retried,
         // Nothing it registered may stay: the application it reports to is gone.
         TEST_CHECK(g_test_seam.notification_removals, 3);
 
-        bool tracked = test_continue_until_tracked(process);
+        bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
         test_app_free();
     }
 });
 
-static bool test_look_for_windows(struct application *application, int refresh_index)
+static bool test_look_for_windows(int refresh_index)
 {
-    bool resolved = window_manager_add_existing_application_windows(&g_space_manager, &g_window_manager, application, refresh_index);
+    struct application *application = test_application();
+    bool resolved = application && window_manager_add_existing_application_windows(&g_space_manager, &g_window_manager, application, refresh_index);
     ts_reset();
     return resolved;
 }
 
 // The app hangs at the given registration of a window while yabai looks for its windows.
-static bool test_hang_while_looking(struct application *application, int refresh_index, int call)
+static bool test_hang_while_looking(int refresh_index, int call)
 {
     g_test_seam.notification_calls = 0;
     g_test_seam.notification_timeouts = 0;
+    g_test_seam.notification_removals = 0;
     g_test_seam.stop_at_call = call;
     g_test_seam.stop_pid = g_test_helper;
-    return test_look_for_windows(application, refresh_index);
+    return test_look_for_windows(refresh_index);
 }
 
 TEST_FUNC(window_scan_stops_when_the_app_stops_answering,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
-        g_test_seam.attribute_timeouts = 0;
-        g_test_seam.continue_pid = g_test_helper;
+
+        // A scan that does not stop would take hours.
+        test_continue_at_timeout(5);
         test_helper_stop();
-        test_look_for_windows(application, -1);
+        test_look_for_windows(-1);
 
         // One for the list of windows, one for the first element.
         TEST_CHECK(g_test_seam.attribute_timeouts, 2);
@@ -492,29 +676,43 @@ TEST_FUNC(window_scan_stops_when_the_app_stops_answering,
 
 TEST_FUNC(window_scan_goes_past_invalid_elements,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         g_test_seam.scan_window_id = TEST_WINDOW_A;
         g_test_seam.scan_element_id = 100;
-        g_test_seam.invalid_elements = 0;
-        test_look_for_windows(application, -1);
-        TEST_CHECK(g_test_seam.invalid_elements > 0, true);
+        g_test_seam.made_up_scan = true;
+        test_look_for_windows(-1);
+        TEST_CHECK(g_test_seam.scan_elements, 101);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
         test_app_free();
     }
 });
 
+TEST_FUNC(window_scan_without_a_match_runs_to_the_end,
+{
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        g_test_seam.made_up_scan = true;
+        test_look_for_windows(-1);
+        TEST_CHECK(g_test_seam.scan_elements, 0x7fff);
+        TEST_CHECK(test_queue_length(), 1);
+        test_app_free();
+    }
+});
+
 TEST_FUNC(window_of_an_app_that_hangs_is_looked_for_later,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
-        test_hang_while_looking(application, -1, 1);
+        test_hang_while_looking(-1, 1);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), false);
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(g_test_seam.notification_calls, 1);
@@ -523,9 +721,35 @@ TEST_FUNC(window_of_an_app_that_hangs_is_looked_for_later,
         // A second entry would outlive the app: only one is removed when it terminates.
         bool answers = test_helper_continue();
         TEST_CHECK(answers, true);
-        test_hang_while_looking(application, -1, 1);
+        test_hang_while_looking(-1, 1);
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(test_queue_length(), 1);
+        test_app_free();
+    }
+});
+
+// The app hangs between two registrations of one window.
+TEST_FUNC(window_of_an_app_that_hangs_half_way_is_looked_for_later,
+{
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        test_hang_while_looking(-1, 2);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), false);
+        TEST_CHECK(g_test_seam.notification_calls, 2);
+        TEST_CHECK(g_test_seam.notification_timeouts, 1);
+        TEST_CHECK(test_queue_length(), 1);
+
+        // The registration that worked may not stay: the window it reports is gone.
+        TEST_CHECK(g_test_seam.notification_removals, 1);
+
+        test_helper_continue();
+        bool resolved = test_look_for_windows(0);
+        TEST_CHECK(resolved, true);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(test_queue_length(), 0);
         test_app_free();
     }
 });
@@ -533,15 +757,14 @@ TEST_FUNC(window_of_an_app_that_hangs_is_looked_for_later,
 // One window is lost, and then the scan for the other one stops.
 TEST_FUNC(window_scan_that_stops_after_a_lost_window_queues_once,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_B);
-        g_test_seam.attribute_timeouts = 0;
-        g_test_seam.continue_pid = g_test_helper;
-        test_hang_while_looking(application, -1, 1);
+        test_continue_at_timeout(5);
+        test_hang_while_looking(-1, 1);
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(g_test_seam.attribute_timeouts, 1);
         TEST_CHECK(test_queue_length(), 1);
@@ -551,13 +774,13 @@ TEST_FUNC(window_scan_that_stops_after_a_lost_window_queues_once,
 
 TEST_FUNC(window_that_can_not_be_observed_is_not_looked_for,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         g_test_seam.notification_error = kAXErrorNotificationUnsupported;
-        test_look_for_windows(application, -1);
+        test_look_for_windows(-1);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), false);
         TEST_CHECK(test_queue_length(), 0);
         test_app_free();
@@ -566,21 +789,21 @@ TEST_FUNC(window_that_can_not_be_observed_is_not_looked_for,
 
 TEST_FUNC(window_still_lost_keeps_being_looked_for,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
-        test_hang_while_looking(application, -1, 1);
+        test_hang_while_looking(-1, 1);
         TEST_CHECK(test_queue_length(), 1);
 
         test_helper_continue();
-        bool resolved = test_hang_while_looking(application, 0, 1);
+        bool resolved = test_hang_while_looking(0, 1);
         TEST_CHECK(resolved, false);
         TEST_CHECK(test_queue_length(), 1);
 
         test_helper_continue();
-        resolved = test_look_for_windows(application, 0);
+        resolved = test_look_for_windows(0);
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
@@ -592,24 +815,24 @@ TEST_FUNC(window_still_lost_keeps_being_looked_for,
 // child window. Every window in that list is tracked, and still one is lost.
 TEST_FUNC(window_only_the_app_reports_keeps_being_looked_for,
 {
-    struct application *application = test_observed_app();
-    TEST_CHECK(application != NULL, true);
-    if (application) {
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
         test_add_window(&g_test_seam.app_windows, TEST_WINDOW_B);
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
-        test_hang_while_looking(application, -1, array_count(ax_window_notification) + 1);
+        test_hang_while_looking(-1, array_count(ax_window_notification) + 1);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_has_window(TEST_WINDOW_B), false);
         TEST_CHECK(test_queue_length(), 1);
 
         test_helper_continue();
-        bool resolved = test_hang_while_looking(application, 0, 1);
+        bool resolved = test_hang_while_looking(0, 1);
         TEST_CHECK(resolved, false);
         TEST_CHECK(test_queue_length(), 1);
 
         test_helper_continue();
-        resolved = test_look_for_windows(application, 0);
+        resolved = test_look_for_windows(0);
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_B), true);
         TEST_CHECK(test_queue_length(), 0);
@@ -617,36 +840,110 @@ TEST_FUNC(window_only_the_app_reports_keeps_being_looked_for,
     }
 });
 
-static bool test_lose_window(struct application *application)
+// The app is asked for its windows and does not answer. It has one that the window server's list
+// lacks, so that list can not say that one is missing.
+TEST_FUNC(window_list_that_times_out_on_a_refresh_is_read_again,
+{
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_B);
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        test_hang_while_looking(-1, array_count(ax_window_notification) + 1);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(test_queue_length(), 1);
+
+        test_helper_continue();
+        test_helper_stop();
+        g_test_seam.attribute_timeouts = 0;
+        bool resolved = test_look_for_windows(0);
+        TEST_CHECK(g_test_seam.attribute_timeouts, 1);
+        TEST_CHECK(resolved, false);
+        TEST_CHECK(test_queue_length(), 1);
+
+        test_helper_continue();
+        resolved = test_look_for_windows(0);
+        TEST_CHECK(resolved, true);
+        TEST_CHECK(test_has_window(TEST_WINDOW_B), true);
+        TEST_CHECK(test_queue_length(), 0);
+        test_app_free();
+    }
+});
+
+// The same at the first look. The app answers again in time for the scan, which finds every window
+// in the window server's list.
+TEST_FUNC(window_list_that_times_out_at_first_is_read_again,
+{
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_B);
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        g_test_seam.scan_window_id = TEST_WINDOW_A;
+        g_test_seam.scan_element_id = 100;
+        test_continue_at_timeout(1);
+        test_helper_stop();
+        test_look_for_windows(-1);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(test_has_window(TEST_WINDOW_B), false);
+        TEST_CHECK(test_queue_length(), 1);
+
+        bool resolved = test_look_for_windows(0);
+        TEST_CHECK(resolved, true);
+        TEST_CHECK(test_has_window(TEST_WINDOW_B), true);
+        TEST_CHECK(test_queue_length(), 0);
+        test_app_free();
+    }
+});
+
+TEST_FUNC(app_without_a_window_list_is_not_asked_again,
+{
+    bool ready = test_observed_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        g_test_seam.window_list_error = kAXErrorAttributeUnsupported;
+        g_test_seam.scan_window_id = TEST_WINDOW_A;
+        g_test_seam.made_up_scan = true;
+        test_look_for_windows(-1);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(test_queue_length(), 0);
+        test_app_free();
+    }
+});
+
+static bool test_lose_window(void)
 {
     test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
     test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
-    test_hang_while_looking(application, -1, 1);
+    test_hang_while_looking(-1, 1);
     return !test_has_window(TEST_WINDOW_A) && test_helper_continue();
 }
 
 TEST_FUNC(lost_window_is_found_when_the_app_is_activated,
 {
-    struct application *application = test_observed_app();
-    bool lost = application && test_lose_window(application);
+    bool ready = test_observed_app();
+    bool lost = ready && test_lose_window();
     TEST_CHECK(lost, true);
     if (lost) {
-        EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(process_manager_find_process(&g_process_manager, &application->psn), 0);
+        test_front_switched();
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
     }
-    if (application) test_app_free();
+    if (ready) test_app_free();
 });
 
 TEST_FUNC(lost_window_is_found_when_the_space_changes,
 {
-    struct application *application = test_observed_app();
-    bool lost = application && test_lose_window(application);
+    bool ready = test_observed_app();
+    bool lost = ready && test_lose_window();
     TEST_CHECK(lost, true);
     if (lost) {
         EVENT_HANDLER_SPACE_CHANGED(NULL, 0);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
     }
-    if (application) test_app_free();
+    if (ready) test_app_free();
 });

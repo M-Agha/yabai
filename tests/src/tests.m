@@ -35,22 +35,32 @@ typedef TEST_SIG(function);
     TEST_ENTRY(sa_other_requests_need_no_result)                \
     TEST_ENTRY(mission_control_overlay_on_macos27)              \
     TEST_ENTRY(mission_control_exit_waits_for_the_grace_period) \
+    TEST_ENTRY(app_that_answers_at_start_has_its_windows) \
     TEST_ENTRY(busy_app_at_start_is_tracked_once_it_answers) \
     TEST_ENTRY(busy_launched_app_is_tracked_once_it_answers) \
     TEST_ENTRY(busy_front_app_at_start_gets_the_focus) \
     TEST_ENTRY(busy_front_app_left_by_then_gets_no_focus) \
+    TEST_ENTRY(front_app_with_no_lost_event_gets_no_replay) \
+    TEST_ENTRY(front_app_that_exits_during_its_launch_is_not_used_again) \
+    TEST_ENTRY(newer_front_switch_during_a_launch_wins) \
     TEST_ENTRY(busy_app_that_exits_is_not_tried_again) \
     TEST_ENTRY(retry_delay_grows_with_each_timeout) \
+    TEST_ENTRY(retry_goes_on_at_the_longest_delay) \
     TEST_ENTRY(retry_delay_stays_short_after_a_fast_failure) \
     TEST_ENTRY(app_that_can_not_be_observed_is_not_retried) \
     TEST_ENTRY(app_that_hangs_half_way_is_retried) \
     TEST_ENTRY(window_scan_stops_when_the_app_stops_answering) \
     TEST_ENTRY(window_scan_goes_past_invalid_elements) \
+    TEST_ENTRY(window_scan_without_a_match_runs_to_the_end) \
     TEST_ENTRY(window_of_an_app_that_hangs_is_looked_for_later) \
+    TEST_ENTRY(window_of_an_app_that_hangs_half_way_is_looked_for_later) \
     TEST_ENTRY(window_scan_that_stops_after_a_lost_window_queues_once) \
     TEST_ENTRY(window_that_can_not_be_observed_is_not_looked_for) \
     TEST_ENTRY(window_still_lost_keeps_being_looked_for) \
     TEST_ENTRY(window_only_the_app_reports_keeps_being_looked_for) \
+    TEST_ENTRY(window_list_that_times_out_on_a_refresh_is_read_again) \
+    TEST_ENTRY(window_list_that_times_out_at_first_is_read_again) \
+    TEST_ENTRY(app_without_a_window_list_is_not_asked_again) \
     TEST_ENTRY(lost_window_is_found_when_the_app_is_activated) \
     TEST_ENTRY(lost_window_is_found_when_the_space_changes)
 
