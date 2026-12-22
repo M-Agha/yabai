@@ -270,6 +270,7 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
 {
     struct process *process = context;
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
+    window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
 
     if (!application) {
         debug("%s: %s (%d) (not observed)\n", __FUNCTION__, process->name, process->pid);

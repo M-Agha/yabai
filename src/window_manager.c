@@ -1798,7 +1798,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                 }
             }
 
-            if (!missing_window) {
+            if (!missing_window && !application->has_lost_window) {
                 debug("%s: all windows for %s are now resolved\n", __FUNCTION__, application->name);
                 buf_del(wm->applications_to_refresh, refresh_index);
                 result = true;
@@ -2867,10 +2867,11 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
             if (application) {
                 window_manager_add_application(wm, application);
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
-            } else if (process->pid == g_process_manager.front_pid) {
+            } else {
 
                 //
-                // NOTE: The system will not tell us that this application is frontmost, because it already is.
+                // NOTE: If this application is frontmost the system will not tell us, because it already is.
+                // Whether it still is gets checked when the event is replayed.
                 //
 
                 window_manager_add_lost_front_switched_event(wm, process->pid);
