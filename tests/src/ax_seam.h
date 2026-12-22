@@ -22,7 +22,7 @@ static struct
     int notification_timeouts;
     int notification_removals;
     int attribute_timeouts;
-    int scan_elements;
+    int scan_role_requests;
     int retry_count;
     int retry_delay_ms[16];
     int64_t dispatch_delta;
@@ -124,7 +124,11 @@ static AXError test_AXObserverRemoveNotification(AXObserverRef observer, AXUIEle
 
 static AXError test_AXUIElementCopyAttributeValue(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value)
 {
-    if (element == g_test_missing_element) return kAXErrorInvalidUIElement;
+    if (element == g_test_missing_element) {
+        if (CFEqual(attribute, kAXRoleAttribute)) ++g_test_seam.scan_role_requests;
+        return kAXErrorInvalidUIElement;
+    }
+
     if (g_test_seam.window_list_error && CFEqual(attribute, kAXWindowsAttribute)) return g_test_seam.window_list_error;
 
     AXError result = AXUIElementCopyAttributeValue(element, attribute, value);
@@ -170,7 +174,6 @@ AXUIElementRef test_AXUIElementCreateWithRemoteToken(CFDataRef data)
     uint64_t element_id;
     memcpy(&pid, CFDataGetBytePtr(data), sizeof(pid));
     memcpy(&element_id, CFDataGetBytePtr(data) + 0xc, sizeof(element_id));
-    ++g_test_seam.scan_elements;
     if (g_test_seam.scan_window_id && element_id == g_test_seam.scan_element_id) return CFRetain(test_element_for_window(pid, g_test_seam.scan_window_id));
     if (!g_test_seam.made_up_scan) return test_real_AXUIElementCreateWithRemoteToken(data);
 

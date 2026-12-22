@@ -111,17 +111,10 @@ static void test_retry_init(void)
     g_process_manager.front_pid = 0;
 }
 
-// Runs the main run loop once and handles what it queued. Returns the number of launched events.
-static int test_run_once(void)
+// Handles what is queued, as the event loop would. Returns the number of launched events.
+static int test_handle_events(void)
 {
     int launched = 0;
-
-    EventRef event;
-    while (ReceiveNextEvent(0, NULL, 0.01, true, &event) == noErr) {
-        SendEventToEventTarget(event, GetEventDispatcherTarget());
-        ReleaseEvent(event);
-    }
-
     for (struct event *next = g_event_loop.head->next; next; next = next->next) {
         g_event_loop.head = next;
         switch (next->type) {
@@ -141,6 +134,18 @@ static int test_run_once(void)
     }
 
     return launched;
+}
+
+// Runs the main run loop once and handles what it queued. Returns the number of launched events.
+static int test_run_once(void)
+{
+    EventRef event;
+    while (ReceiveNextEvent(0, NULL, 0.01, true, &event) == noErr) {
+        SendEventToEventTarget(event, GetEventDispatcherTarget());
+        ReleaseEvent(event);
+    }
+
+    return test_handle_events();
 }
 
 static bool test_run_until(bool (^done)(void))
@@ -168,12 +173,13 @@ static bool test_helper_continue(void)
     return answers;
 }
 
-static void test_app_free(void)
+// Returns how many events were queued for a process that was freed before their turn. In yabai each
+// of them is a use of freed memory.
+static int test_app_free(void)
 {
+    // Nothing may stay queued that reaches what is freed here.
+    test_handle_events();
     test_helper_kill();
-
-    // Nothing that is still queued may reach what is freed here.
-    while (g_event_loop.head->next) g_event_loop.head = g_event_loop.head->next;
 
     table_for (struct process *process, g_process_manager.process, {
         struct application *application = window_manager_find_application(&g_window_manager, process->pid);
@@ -200,7 +206,11 @@ static void test_app_free(void)
     buf_free(g_window_manager.applications_to_refresh);
     g_window_manager.applications_to_refresh = NULL;
     ts_reset();
+    return g_test_seam.events_of_freed_process;
 }
+
+// Ends a test, which fails if yabai queued such an event.
+#define TEST_APP_FREE() { int events_of_freed_process = test_app_free(); TEST_CHECK(events_of_freed_process, 0); }
 
 // A helper that answers the AX API and is known to the process manager, but not observed yet.
 static bool test_app(void)
@@ -344,7 +354,8 @@ TEST_FUNC(app_that_answers_at_start_has_its_windows,
         TEST_CHECK(test_is_tracked(), true);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(g_test_seam.retry_count, 0);
-        test_app_free();
+        TEST_CHECK(test_has_lost_front(), false);
+        TEST_APP_FREE();
     }
 });
 
@@ -370,7 +381,7 @@ TEST_FUNC(busy_app_at_start_is_tracked_once_it_answers,
         TEST_CHECK(tracked, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_has_focus(g_test_app.psn), false);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -386,7 +397,7 @@ TEST_FUNC(busy_launched_app_is_tracked_once_it_answers,
 
         bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -403,7 +414,8 @@ TEST_FUNC(busy_front_app_at_start_gets_the_focus,
         bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
         TEST_CHECK(test_has_focus(g_test_app.psn), true);
-        test_app_free();
+        TEST_CHECK(test_has_lost_front(), false);
+        TEST_APP_FREE();
     }
 });
 
@@ -421,7 +433,7 @@ TEST_FUNC(busy_front_app_left_by_then_gets_no_focus,
         TEST_CHECK(tracked, true);
         TEST_CHECK(test_has_focus(g_test_app.psn), false);
         TEST_CHECK(test_has_lost_front(), false);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -436,7 +448,7 @@ TEST_FUNC(front_app_with_no_lost_event_gets_no_replay,
         test_run_once();
         TEST_CHECK(test_is_tracked(), true);
         TEST_CHECK(test_has_focus(g_test_app.psn), false);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -457,8 +469,7 @@ TEST_FUNC(front_app_that_exits_during_its_launch_is_not_used_again,
 
         test_run_once();
         TEST_CHECK(test_is_tracked(), false);
-        TEST_CHECK(g_test_seam.events_of_freed_process, 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -478,7 +489,7 @@ TEST_FUNC(newer_front_switch_during_a_launch_wins,
 
         test_run_once();
         TEST_CHECK(test_has_focus(other), true);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -506,7 +517,7 @@ TEST_FUNC(busy_app_that_exits_is_not_tried_again,
 
         // Another app may get its pid.
         TEST_CHECK(test_has_lost_front(), false);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -543,7 +554,7 @@ TEST_FUNC(retry_delay_grows_with_each_timeout,
             }
             TEST_CHECK(delay, 10000);
         }
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -569,7 +580,7 @@ TEST_FUNC(retry_goes_on_at_the_longest_delay,
         TEST_CHECK(answers, true);
         test_launched();
         TEST_CHECK(test_is_tracked(), true);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -608,7 +619,7 @@ TEST_FUNC(app_that_can_not_be_observed_is_not_retried,
         TEST_CHECK(test_is_tracked(), false);
         TEST_CHECK(g_test_seam.notification_calls, 7);
         TEST_CHECK(g_test_seam.retry_count, 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -630,7 +641,7 @@ TEST_FUNC(app_that_hangs_half_way_is_retried,
 
         bool tracked = test_continue_until_tracked();
         TEST_CHECK(tracked, true);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -670,7 +681,7 @@ TEST_FUNC(window_scan_stops_when_the_app_stops_answering,
 
         // Looked for again when the app is activated or the space changes.
         TEST_CHECK(test_queue_length(), 1);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -684,10 +695,10 @@ TEST_FUNC(window_scan_goes_past_invalid_elements,
         g_test_seam.scan_element_id = 100;
         g_test_seam.made_up_scan = true;
         test_look_for_windows(-1);
-        TEST_CHECK(g_test_seam.scan_elements, 101);
+        TEST_CHECK(g_test_seam.scan_role_requests, 100);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -699,9 +710,9 @@ TEST_FUNC(window_scan_without_a_match_runs_to_the_end,
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         g_test_seam.made_up_scan = true;
         test_look_for_windows(-1);
-        TEST_CHECK(g_test_seam.scan_elements, 0x7fff);
+        TEST_CHECK(g_test_seam.scan_role_requests, 0x7fff);
         TEST_CHECK(test_queue_length(), 1);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -724,7 +735,7 @@ TEST_FUNC(window_of_an_app_that_hangs_is_looked_for_later,
         test_hang_while_looking(-1, 1);
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(test_queue_length(), 1);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -750,7 +761,7 @@ TEST_FUNC(window_of_an_app_that_hangs_half_way_is_looked_for_later,
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -768,7 +779,7 @@ TEST_FUNC(window_scan_that_stops_after_a_lost_window_queues_once,
         TEST_CHECK(g_test_seam.notification_timeouts, 1);
         TEST_CHECK(g_test_seam.attribute_timeouts, 1);
         TEST_CHECK(test_queue_length(), 1);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -783,7 +794,7 @@ TEST_FUNC(window_that_can_not_be_observed_is_not_looked_for,
         test_look_for_windows(-1);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), false);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -807,7 +818,7 @@ TEST_FUNC(window_still_lost_keeps_being_looked_for,
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -836,7 +847,7 @@ TEST_FUNC(window_only_the_app_reports_keeps_being_looked_for,
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_B), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -867,7 +878,7 @@ TEST_FUNC(window_list_that_times_out_on_a_refresh_is_read_again,
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_B), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -894,7 +905,7 @@ TEST_FUNC(window_list_that_times_out_at_first_is_read_again,
         TEST_CHECK(resolved, true);
         TEST_CHECK(test_has_window(TEST_WINDOW_B), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -910,7 +921,7 @@ TEST_FUNC(app_without_a_window_list_is_not_asked_again,
         test_look_for_windows(-1);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
-        test_app_free();
+        TEST_APP_FREE();
     }
 });
 
@@ -932,7 +943,7 @@ TEST_FUNC(lost_window_is_found_when_the_app_is_activated,
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
     }
-    if (ready) test_app_free();
+    if (ready) TEST_APP_FREE();
 });
 
 TEST_FUNC(lost_window_is_found_when_the_space_changes,
@@ -945,5 +956,5 @@ TEST_FUNC(lost_window_is_found_when_the_space_changes,
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
     }
-    if (ready) test_app_free();
+    if (ready) TEST_APP_FREE();
 });
