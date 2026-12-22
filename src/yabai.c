@@ -25,7 +25,7 @@
 #define PATCH 25
 // A fork build must not report plain v7.1.25: version gates downstream keep
 // the scripting addition unloaded for upstream 7.1.25 on macOS 27.
-#define FORK_SUFFIX "-macos27.2"
+#define FORK_SUFFIX "-macos27.3"
 
 struct signal *g_signal_event[SIGNAL_TYPE_COUNT];
 struct process_manager g_process_manager;
