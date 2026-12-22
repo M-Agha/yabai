@@ -130,7 +130,13 @@ bool application_is_hidden(struct application *application)
 CFArrayRef application_window_list(struct application *application)
 {
     CFTypeRef window_list_ref = NULL;
-    AXUIElementCopyAttributeValue(application->ref, kAXWindowsAttribute, &window_list_ref);
+    AXError result = AXUIElementCopyAttributeValue(application->ref, kAXWindowsAttribute, &window_list_ref);
+
+    //
+    // NOTE: The application was too busy to answer, which does not mean that it has no windows.
+    //
+
+    if (result == kAXErrorCannotComplete) application->has_lost_window = true;
     return window_list_ref;
 }
 

@@ -95,6 +95,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
+static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED);
 static EVENT_HANDLER(APPLICATION_LAUNCHED)
 {
     struct process *process = context;
@@ -170,15 +171,6 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 
     application = window_manager_observe_application(process);
     if (!application) return;
-
-    //
-    // NOTE: The application may have taken a while to answer, so another one could be frontmost by now.
-    //
-
-    if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
-        if (application_is_frontmost(application)) event_loop_post(&g_event_loop, APPLICATION_FRONT_SWITCHED, process, 0);
-        window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
-    }
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     window_manager_add_application(&g_window_manager, application);
@@ -263,6 +255,18 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
 
     if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe() || workspace_is_macos_goldengate()) {
         update_window_notifications();
+    }
+
+    //
+    // NOTE: The application may have taken a while to answer, so another one could be frontmost by now.
+    //
+    // This is not posted as an event, because it would be handled after the ones that are already queued:
+    // a termination, which frees the process, or a newer front switch, which must have the last word.
+    //
+
+    if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
+        if (application_is_frontmost(application)) EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(process, 0);
+        window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
     }
 }
 

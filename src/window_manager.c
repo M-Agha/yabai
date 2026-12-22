@@ -1672,6 +1672,8 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
 
     application->has_lost_window = false;
     CFArrayRef window_list_ref = application_window_list(application);
+    if (application->has_lost_window) window_manager_refresh_application_later(wm, application);
+
     int window_count = window_list_ref ? CFArrayGetCount(window_list_ref) : 0;
 
     int empty_count = 0;
@@ -2867,11 +2869,11 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
             if (application) {
                 window_manager_add_application(wm, application);
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
-            } else {
+            } else if (process->pid == g_process_manager.front_pid) {
 
                 //
-                // NOTE: If this application is frontmost the system will not tell us, because it already is.
-                // Whether it still is gets checked when the event is replayed.
+                // NOTE: The system will not tell us that this application is frontmost, because it already is.
+                // It does tell us when any other application becomes frontmost.
                 //
 
                 window_manager_add_lost_front_switched_event(wm, process->pid);
