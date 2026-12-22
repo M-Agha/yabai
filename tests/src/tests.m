@@ -41,7 +41,9 @@ typedef TEST_SIG(function);
     TEST_ENTRY(busy_front_app_left_by_then_gets_no_focus)       \
     TEST_ENTRY(busy_app_that_exits_is_not_tried_again)          \
     TEST_ENTRY(retry_delay_grows_with_each_timeout)             \
-    TEST_ENTRY(retry_delay_stays_short_after_a_fast_failure)
+    TEST_ENTRY(retry_delay_stays_short_after_a_fast_failure)    \
+    TEST_ENTRY(window_scan_stops_when_the_app_stops_answering)  \
+    TEST_ENTRY(window_scan_goes_past_unknown_elements)
 
 static struct {
     char *name;

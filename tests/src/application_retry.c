@@ -332,3 +332,60 @@ TEST_FUNC(retry_delay_stays_short_after_a_fast_failure,
         test_helper_kill(process.pid);
     }
 });
+
+static struct application *test_answering_app(struct process *process)
+{
+    kill(process->pid, SIGCONT);
+    EVENT_HANDLER_APPLICATION_LAUNCHED(process, 0);
+    test_continue_until_tracked(process);
+    return window_manager_find_application(&g_window_manager, process->pid);
+}
+
+// Looks for windows of the helper as if every window on screen were one of them. It has none, so
+// the scan of its AX elements runs to the end unless something stops it.
+static void test_scan_for_windows(struct application *application)
+{
+    application->connection = 0;
+    window_manager_add_existing_application_windows(&g_space_manager, &g_window_manager, application, -1);
+    ts_reset();
+}
+
+static void test_answering_app_free(struct process *process)
+{
+    buf_free(g_window_manager.applications_to_refresh);
+    g_window_manager.applications_to_refresh = NULL;
+    test_busy_app_free(process);
+}
+
+TEST_FUNC(window_scan_stops_when_the_app_stops_answering,
+{
+    struct process *process = test_busy_app();
+    struct application *application = process ? test_answering_app(process) : NULL;
+    TEST_CHECK(application != NULL, true);
+    if (application) {
+        test_helper_stop(process->pid);
+        g_test_seam.attribute_timeouts = 0;
+        g_test_seam.continue_pid = process->pid;
+        test_scan_for_windows(application);
+
+        // One for the list of windows, one for the first element.
+        TEST_CHECK(g_test_seam.attribute_timeouts, 2);
+
+        // Looked for again when the app is activated or the space changes.
+        TEST_CHECK(buf_len(g_window_manager.applications_to_refresh), 1);
+    }
+    if (process) test_answering_app_free(process);
+});
+
+TEST_FUNC(window_scan_goes_past_unknown_elements,
+{
+    struct process *process = test_busy_app();
+    struct application *application = process ? test_answering_app(process) : NULL;
+    TEST_CHECK(application != NULL, true);
+    if (application) {
+        g_test_seam.attribute_calls = 0;
+        test_scan_for_windows(application);
+        TEST_CHECK(g_test_seam.attribute_calls >= 0x7fff, true);
+    }
+    if (process) test_answering_app_free(process);
+});

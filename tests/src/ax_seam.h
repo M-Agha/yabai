@@ -8,6 +8,9 @@ static struct
 {
     int notification_calls;
     int notification_timeouts;
+    int attribute_calls;
+    int attribute_timeouts;
+    pid_t continue_pid;
     int64_t dispatch_delay;
     bool fake_front;
     ProcessSerialNumber front_psn;
@@ -21,6 +24,18 @@ static AXError test_AXObserverAddNotification(AXObserverRef observer, AXUIElemen
     return result;
 }
 #define AXObserverAddNotification test_AXObserverAddNotification
+
+// continue_pid ends a scan that does not stop by itself: it would take hours.
+static AXError test_AXUIElementCopyAttributeValue(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value)
+{
+    AXError result = AXUIElementCopyAttributeValue(element, attribute, value);
+    ++g_test_seam.attribute_calls;
+    if (result == kAXErrorCannotComplete && ++g_test_seam.attribute_timeouts == 5 && g_test_seam.continue_pid) {
+        kill(g_test_seam.continue_pid, SIGCONT);
+    }
+    return result;
+}
+#define AXUIElementCopyAttributeValue test_AXUIElementCopyAttributeValue
 
 // A test must not bring an app to the front, so it says which one is.
 extern OSStatus test_real_SLPSGetFrontProcess(ProcessSerialNumber *psn) __asm__("__SLPSGetFrontProcess");

@@ -1718,7 +1718,18 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                     AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
 
                     const void *role = NULL;
-                    AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
+                    AXError result = AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
+
+                    //
+                    // NOTE: An element_id that does not exist fails with kAXErrorInvalidUIElement. This error means that the
+                    // application stopped answering, and every remaining element_id would block for the full messaging timeout.
+                    //
+
+                    if (result == kAXErrorCannotComplete) {
+                        debug("%s: %s stopped answering, aborting workaround\n", __FUNCTION__, application->name);
+                        CFRelease(element_ref);
+                        break;
+                    }
 
                     if (role) {
                         if (CFEqual(role, kAXWindowRole)) {
