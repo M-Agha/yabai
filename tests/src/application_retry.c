@@ -679,6 +679,10 @@ TEST_FUNC(window_scan_stops_when_the_app_stops_answering,
         // One for the list of windows, one for the first element.
         TEST_CHECK(g_test_seam.attribute_timeouts, 2);
 
+        // The element it stopped at is given back: only the seam's reference is left.
+        int references = g_test_seam.scan_last_element ? (int) CFGetRetainCount(g_test_seam.scan_last_element) : 0;
+        TEST_CHECK(references, 1);
+
         // Looked for again when the app is activated or the space changes.
         TEST_CHECK(test_queue_length(), 1);
         TEST_APP_FREE();
@@ -698,7 +702,11 @@ TEST_FUNC(window_scan_goes_past_invalid_elements,
         TEST_CHECK(g_test_seam.scan_role_requests, 100);
         TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
         TEST_CHECK(test_queue_length(), 0);
+
+        // The window holds one reference to the element it was found as, and gives it back when it goes.
+        AXUIElementRef element = test_element_for_window(g_test_app.pid, TEST_WINDOW_A);
         TEST_APP_FREE();
+        TEST_CHECK((int) CFGetRetainCount(element), 1);
     }
 });
 
@@ -710,11 +718,14 @@ TEST_FUNC(window_scan_without_a_match_runs_to_the_end,
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         g_test_seam.made_up_scan = true;
 
-        // Every element the scan makes is the same one: each reference it does not give back stays on it.
-        CFIndex references = g_test_missing_element ? CFGetRetainCount(g_test_missing_element) : 1;
+        // One id makes no element, one makes an element that is not a window, and the rest make the same
+        // element that does not exist. Each reference the scan does not give back stays on them.
+        g_test_seam.scan_null_element_id = 50;
+        g_test_seam.scan_other_element_id = 60;
+        int references = test_scan_references();
         test_look_for_windows(-1);
-        TEST_CHECK(g_test_seam.scan_role_requests, 0x7fff);
-        TEST_CHECK((int) (CFGetRetainCount(g_test_missing_element) - references), 0);
+        TEST_CHECK(g_test_seam.scan_role_requests, 0x7fff - 1);
+        TEST_CHECK(test_scan_references() - references, 0);
         TEST_CHECK(test_queue_length(), 1);
         TEST_APP_FREE();
     }
