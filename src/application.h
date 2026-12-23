@@ -65,6 +65,12 @@ static CFStringRef ax_application_notification[] =
     [AX_APPLICATION_WINDOW_MENU_CLOSED_INDEX]   = kAXMenuClosedNotification
 };
 
+//
+// NOTE: How long an application may take to answer a single AX call, in seconds.
+//
+
+#define AX_MESSAGING_TIMEOUT 1.0f
+
 struct application
 {
     AXUIElementRef ref;
@@ -77,6 +83,8 @@ struct application
     bool is_observing;
     bool is_hidden;
     bool ax_retry;
+    bool ax_timed_out;
+    bool has_lost_window;
     int open_menus;
 };
 

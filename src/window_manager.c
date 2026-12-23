@@ -1472,6 +1472,19 @@ struct window **window_manager_find_application_windows(struct window_manager *w
     return window_list;
 }
 
+//
+// NOTE: An application is removed from the list once when it terminates, so it must not be in there twice.
+//
+
+static void window_manager_refresh_application_later(struct window_manager *wm, struct application *application)
+{
+    for (int i = 0; i < buf_len(wm->applications_to_refresh); ++i) {
+        if (wm->applications_to_refresh[i] == application) return;
+    }
+
+    buf_push(wm->applications_to_refresh, application);
+}
+
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules)
 {
     struct window *window = window_create(application, window_ref, window_id);
@@ -1494,6 +1507,13 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
 
     if (!window_observe(window)) {
         debug("%s: could not observe %s %d\n", __FUNCTION__, window->application->name, window->id);
+
+        //
+        // NOTE: The application was too busy to answer. The system will not report this window again, so look for it later.
+        //
+
+        if (application->has_lost_window) window_manager_refresh_application_later(wm, application);
+
         window_manager_remove_lost_focused_event(wm, window->id);
         window_unobserve(window);
         window_destroy(window);
@@ -1650,7 +1670,10 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
     uint32_t *global_window_list = window_manager_existing_application_window_list(application, &global_window_count);
     if (!global_window_list) return result;
 
+    application->has_lost_window = false;
     CFArrayRef window_list_ref = application_window_list(application);
+    if (application->has_lost_window) window_manager_refresh_application_later(wm, application);
+
     int window_count = window_list_ref ? CFArrayGetCount(window_list_ref) : 0;
 
     int empty_count = 0;
@@ -1718,7 +1741,18 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                     AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
 
                     const void *role = NULL;
-                    AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
+                    AXError result = AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
+
+                    //
+                    // NOTE: An element_id that does not exist fails with kAXErrorInvalidUIElement. This error means that the
+                    // application stopped answering, and every remaining element_id would block for the full messaging timeout.
+                    //
+
+                    if (result == kAXErrorCannotComplete) {
+                        debug("%s: %s stopped answering, aborting workaround\n", __FUNCTION__, application->name);
+                        CFRelease(element_ref);
+                        break;
+                    }
 
                     if (role) {
                         if (CFEqual(role, kAXWindowRole)) {
@@ -1751,7 +1785,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
 
             if (ts_buf_len(app_window_list) > 0) {
                 debug("%s: workaround failed to resolve all windows for %s\n", __FUNCTION__, application->name);
-                buf_push(wm->applications_to_refresh, application);
+                window_manager_refresh_application_later(wm, application);
             } else {
                 debug("%s: workaround resolved all windows for %s\n", __FUNCTION__, application->name);
             }
@@ -1766,13 +1800,13 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                 }
             }
 
-            if (!missing_window) {
+            if (!missing_window && !application->has_lost_window) {
                 debug("%s: all windows for %s are now resolved\n", __FUNCTION__, application->name);
                 buf_del(wm->applications_to_refresh, refresh_index);
                 result = true;
             }
         }
-    } else if (refresh_index != -1) {
+    } else if (refresh_index != -1 && !application->has_lost_window) {
         debug("%s: all windows for %s are now resolved\n", __FUNCTION__, application->name);
         buf_del(wm->applications_to_refresh, refresh_index);
         result = true;
@@ -2757,7 +2791,7 @@ void window_manager_handle_display_add_and_remove(struct space_manager *sm, stru
 void window_manager_init(struct window_manager *wm)
 {
     wm->system_element = AXUIElementCreateSystemWide();
-    AXUIElementSetMessagingTimeout(wm->system_element, 1.0);
+    AXUIElementSetMessagingTimeout(wm->system_element, AX_MESSAGING_TIMEOUT);
 
     wm->ffm_mode = FFM_DISABLED;
     wm->purify_mode = PURIFY_DISABLED;
@@ -2782,19 +2816,67 @@ void window_manager_init(struct window_manager *wm)
     pthread_mutex_init(&wm->window_animations_lock, NULL);
 }
 
+//
+// NOTE: Every attempt that times out blocks the caller for the full messaging timeout, so an application that
+// keeps timing out is tried less and less often. One that fails immediately costs next to nothing, and is
+// most likely still launching.
+//
+
+static float window_manager_observe_retry_delay(struct process *process, bool timed_out)
+{
+    if (!timed_out) return 0.1f;
+
+    if (process->ax_timeout_count < 7) ++process->ax_timeout_count;
+    return min(0.1f * (1 << process->ax_timeout_count), 10.0f);
+}
+
+//
+// NOTE: Returns NULL if the application could not be observed. If that is because it could not answer the AX API,
+// an APPLICATION_LAUNCHED event is posted later to try again, until it answers or terminates.
+//
+
+struct application *window_manager_observe_application(struct process *process)
+{
+    struct application *application = application_create(process);
+    if (application_observe(application)) return application;
+
+    bool ax_retry = application->ax_retry;
+    bool ax_timed_out = application->ax_timed_out;
+
+    application_unobserve(application);
+    application_destroy(application);
+    debug("%s: could not observe notifications for %s (%d) (%d)\n", __FUNCTION__, process->name, process->pid, ax_retry);
+
+    if (ax_retry) {
+        float delay = window_manager_observe_retry_delay(process, ax_timed_out);
+        __block ProcessSerialNumber psn = process->psn;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+            struct process *_process = process_manager_find_process(&g_process_manager, &psn);
+            if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
+        });
+    }
+
+    return NULL;
+}
+
 void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
 {
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     table_for (struct process *process, g_process_manager.process, {
         if (workspace_application_is_observable(process)) {
-            struct application *application = application_create(process);
+            struct application *application = window_manager_observe_application(process);
 
-            if (application_observe(application)) {
+            if (application) {
                 window_manager_add_application(wm, application);
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
-            } else {
-                application_unobserve(application);
-                application_destroy(application);
+            } else if (process->pid == g_process_manager.front_pid) {
+
+                //
+                // NOTE: The system will not tell us that this application is frontmost, because it already is.
+                // It does tell us when any other application becomes frontmost.
+                //
+
+                window_manager_add_lost_front_switched_event(wm, process->pid);
             }
         } else {
             debug("%s: %s (%d) is not observable, subscribing to activationPolicy changes\n", __FUNCTION__, process->name, process->pid);

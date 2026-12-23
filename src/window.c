@@ -12,6 +12,15 @@ bool window_observe(struct window *window)
             window->notification |= 1 << i;
         } else {
             debug("%s: %s failed with error %s\n", __FUNCTION__, ax_window_notification_str[i], ax_error_str[-result]);
+
+            //
+            // NOTE: The application can not answer right now, and each further call could block for the full messaging timeout.
+            //
+
+            if (result == kAXErrorCannotComplete) {
+                window->application->has_lost_window = true;
+                break;
+            }
         }
     }
 

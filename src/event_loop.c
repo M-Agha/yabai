@@ -95,6 +95,7 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
+static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED);
 static EVENT_HANDLER(APPLICATION_LAUNCHED)
 {
     struct process *process = context;
@@ -166,30 +167,10 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     //
 
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
-    if (application) { return; } else { application = application_create(process); }
+    if (application) return;
 
-    if (!application_observe(application)) {
-        bool ax_retry = application->ax_retry;
-
-        application_unobserve(application);
-        application_destroy(application);
-        debug("%s: could not observe notifications for %s (%d) (%d)\n", __FUNCTION__, process->name, process->pid, ax_retry);
-
-        if (ax_retry) {
-            __block ProcessSerialNumber psn = process->psn;
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.1f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                struct process *_process = process_manager_find_process(&g_process_manager, &psn);
-                if (_process) event_loop_post(&g_event_loop, APPLICATION_LAUNCHED, _process, 0);
-            });
-        }
-
-        return;
-    }
-
-    if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
-        event_loop_post(&g_event_loop, APPLICATION_FRONT_SWITCHED, process, 0);
-        window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
-    }
+    application = window_manager_observe_application(process);
+    if (!application) return;
 
     debug("%s: %s (%d)\n", __FUNCTION__, process->name, process->pid);
     window_manager_add_application(&g_window_manager, application);
@@ -275,12 +256,25 @@ static EVENT_HANDLER(APPLICATION_LAUNCHED)
     if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe() || workspace_is_macos_goldengate()) {
         update_window_notifications();
     }
+
+    //
+    // NOTE: The application may have taken a while to answer, so another one could be frontmost by now.
+    //
+    // This is not posted as an event, because it would be handled after the ones that are already queued:
+    // a termination, which frees the process, or a newer front switch, which must have the last word.
+    //
+
+    if (window_manager_find_lost_front_switched_event(&g_window_manager, process->pid)) {
+        if (application_is_frontmost(application)) EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(process, 0);
+        window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
+    }
 }
 
 static EVENT_HANDLER(APPLICATION_TERMINATED)
 {
     struct process *process = context;
     struct application *application = window_manager_find_application(&g_window_manager, process->pid);
+    window_manager_remove_lost_front_switched_event(&g_window_manager, process->pid);
 
     if (!application) {
         debug("%s: %s (%d) (not observed)\n", __FUNCTION__, process->name, process->pid);

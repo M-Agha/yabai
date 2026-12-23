@@ -62,6 +62,7 @@ static struct process *process_create(ProcessSerialNumber psn, pid_t pid)
     process->psn = psn;
     process->pid = pid;
     process->name = process_name;
+    process->ax_timeout_count = 0;
     __atomic_store_n(&process->terminated, false, __ATOMIC_RELEASE);
     __atomic_store_n(&process->ns_application, workspace_application_create_running_ns_application(process), __ATOMIC_RELEASE);
     return process;

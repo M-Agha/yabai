@@ -12,6 +12,7 @@ struct process
     void *ns_application;
     int policy;
     bool volatile terminated;
+    int ax_timeout_count;
 };
 
 struct process_manager
