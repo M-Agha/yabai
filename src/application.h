@@ -85,6 +85,7 @@ struct application
     bool ax_retry;
     bool ax_timed_out;
     bool has_lost_window;
+    uint64_t scan_element_id;
     int open_menus;
 };
 

@@ -61,6 +61,16 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_scan_stops_when_the_app_stops_answering) \
     TEST_ENTRY(window_scan_goes_past_invalid_elements) \
     TEST_ENTRY(window_scan_without_a_match_runs_to_the_end) \
+    TEST_ENTRY(window_scan_at_start_waits_for_the_first_layout) \
+    TEST_ENTRY(window_found_after_the_start_takes_its_rules) \
+    TEST_ENTRY(window_scan_in_slices_runs_to_the_end) \
+    TEST_ENTRY(window_scan_leaves_an_app_that_stops_answering_in_a_slice) \
+    TEST_ENTRY(window_list_complete_at_start_leaves_the_refresh_list_alone) \
+    TEST_ENTRY(window_found_late_is_in_its_desktop_before_a_visit) \
+    TEST_ENTRY(window_found_late_is_in_its_desktop_when_the_last_app_ends_between_slices) \
+    TEST_ENTRY(app_that_exits_before_its_scan_leaves_the_scan_list) \
+    TEST_ENTRY(window_scan_slice_ends_at_its_limit) \
+    TEST_ENTRY(window_scan_starts_after_yabairc) \
     TEST_ENTRY(window_of_an_app_that_hangs_is_looked_for_later) \
     TEST_ENTRY(window_of_an_app_that_hangs_half_way_is_looked_for_later) \
     TEST_ENTRY(window_scan_that_stops_after_a_lost_window_queues_once) \

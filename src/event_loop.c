@@ -293,6 +293,13 @@ static EVENT_HANDLER(APPLICATION_TERMINATED)
         }
     }
 
+    for (int i = 0; i < buf_len(g_window_manager.applications_to_scan); ++i) {
+        if (application == g_window_manager.applications_to_scan[i]) {
+            buf_del(g_window_manager.applications_to_scan, i);
+            break;
+        }
+    }
+
     int window_count;
     struct window **window_list = window_manager_find_application_windows(&g_window_manager, application, &window_count);
 
@@ -1657,6 +1664,47 @@ static EVENT_HANDLER(SYSTEM_WOKE)
     }
 
     event_signal_push(SIGNAL_SYSTEM_WOKE, NULL);
+}
+
+//
+// NOTE: One slice of the scan for windows on other spaces that the start left for later, and the next slice queued
+// behind whatever came meanwhile. The last app may leave the list between slices (it terminated), so the end is
+// handled whether or not this event scanned anything.
+//
+// When the scan found a window, its desktop gets it at the end, as config layout placed every window of the start
+// before.
+//
+
+static bool g_window_scan_found_window;
+
+static EVENT_HANDLER(WINDOW_SCAN)
+{
+    if (buf_len(g_window_manager.applications_to_scan)) {
+        int window_count = g_window_manager.window.count;
+        struct application *application = g_window_manager.applications_to_scan[0];
+        if (window_manager_scan_application_slice(&g_space_manager, &g_window_manager, application)) buf_del(g_window_manager.applications_to_scan, 0);
+
+        if (g_window_manager.window.count != window_count) {
+            g_window_scan_found_window = true;
+            if (workspace_is_macos_sequoia() || workspace_is_macos_tahoe() || workspace_is_macos_goldengate()) {
+                update_window_notifications();
+            }
+        }
+    }
+
+    if (buf_len(g_window_manager.applications_to_scan)) {
+        event_loop_post(&g_event_loop, WINDOW_SCAN, NULL, 0);
+        return;
+    }
+
+    if (!g_window_scan_found_window) return;
+    g_window_scan_found_window = false;
+
+    table_for (struct view *view, g_space_manager.view, {
+        if (space_is_user(view->sid)) {
+            window_manager_validate_and_check_for_windows_on_space(&g_space_manager, &g_window_manager, view->sid);
+        }
+    })
 }
 
 static EVENT_HANDLER(DAEMON_MESSAGE)

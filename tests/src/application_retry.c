@@ -121,6 +121,7 @@ static int test_handle_events(void)
         default: break;
         case APPLICATION_LAUNCHED:       ++launched; EVENT_HANDLER_APPLICATION_LAUNCHED(next->context, 0); break;
         case APPLICATION_FRONT_SWITCHED: EVENT_HANDLER_APPLICATION_FRONT_SWITCHED(next->context, 0);       break;
+        case WINDOW_SCAN:                EVENT_HANDLER_WINDOW_SCAN(next->context, 0);                      break;
         case APPLICATION_TERMINATED:
             for (struct event *later = next->next; later; later = later->next) {
                 if (later->context != next->context) continue;
@@ -205,6 +206,8 @@ static int test_app_free(void)
     table_init(&g_process_manager.process, 125, hash_psn, compare_psn);
     buf_free(g_window_manager.applications_to_refresh);
     g_window_manager.applications_to_refresh = NULL;
+    buf_free(g_window_manager.applications_to_scan);
+    g_window_manager.applications_to_scan = NULL;
     ts_reset();
     return g_test_seam.events_of_freed_process;
 }
@@ -726,6 +729,274 @@ TEST_FUNC(window_scan_without_a_match_runs_to_the_end,
         test_look_for_windows(-1);
         TEST_CHECK(g_test_seam.scan_role_requests, 0x7fff - 1);
         TEST_CHECK(test_scan_references() - references, 0);
+        TEST_CHECK(test_queue_length(), 1);
+        TEST_APP_FREE();
+    }
+});
+
+// An app at start with a window on another space, which only the scan of element ids finds.
+static bool test_app_with_a_hidden_window(void)
+{
+    if (!test_app()) return false;
+    test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+    g_test_seam.scan_window_id = TEST_WINDOW_A;
+    g_test_seam.scan_element_id = 100;
+    g_test_seam.made_up_scan = true;
+    return true;
+}
+
+// The first layout comes from yabairc, which starts after window_manager_begin. A full scan takes up to two
+// seconds an app, so the start only queues it.
+TEST_FUNC(window_scan_at_start_waits_for_the_first_layout,
+{
+    bool ready = test_app_with_a_hidden_window();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_begin();
+        TEST_CHECK(test_is_tracked(), true);
+        TEST_CHECK(g_test_seam.scan_role_requests, 0);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), false);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 1);
+
+        // A space change before the scan is over looks for it too.
+        TEST_CHECK(test_queue_length(), 1);
+
+        event_loop_post(&g_event_loop, WINDOW_SCAN, NULL, 0);
+        test_handle_events();
+        TEST_CHECK(g_test_seam.scan_role_requests, 100);
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 0);
+        TEST_APP_FREE();
+    }
+});
+
+// The scan runs after yabairc, so a window it finds takes the rules yabairc added, as a new window does.
+TEST_FUNC(window_found_after_the_start_takes_its_rules,
+{
+    bool ready = test_app_with_a_hidden_window();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_begin();
+
+        // manage=on takes only a standard window unless the rule names a role and a subrole, and the made up
+        // window has no subrole: these match any.
+        struct rule rule = {0};
+        rule.effects.manage = RULE_PROP_ON;
+        rule_set_flag(&rule, RULE_ROLE_VALID);
+        rule_set_flag(&rule, RULE_SUBROLE_VALID);
+        regcomp(&rule.role_regex, "^", REG_EXTENDED);
+        regcomp(&rule.subrole_regex, "^", REG_EXTENDED);
+        rule_add(&rule);
+
+        event_loop_post(&g_event_loop, WINDOW_SCAN, NULL, 0);
+        test_handle_events();
+
+        struct window *window = window_manager_find_window(&g_window_manager, TEST_WINDOW_A);
+        TEST_CHECK(window != NULL, true);
+        TEST_CHECK(window && window_check_rule_flag(window, WINDOW_RULE_MANAGED), true);
+
+        rule_remove_by_index(0);
+        TEST_APP_FREE();
+    }
+});
+
+// An app whose windows are all in its own list at the start leaves the other apps waiting for a refresh alone.
+TEST_FUNC(window_list_complete_at_start_leaves_the_refresh_list_alone,
+{
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        static struct application lost;
+        buf_push(g_window_manager.applications_to_refresh, &lost);
+        test_add_window(&g_test_seam.app_windows, TEST_WINDOW_A);
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        test_begin();
+        TEST_CHECK(test_has_window(TEST_WINDOW_A), true);
+        TEST_CHECK(test_queue_length(), 1);
+        TEST_APP_FREE();
+    }
+});
+
+// A window found late is in its desktop's tree before anyone goes there, as a window of the start was once config
+// layout placed it. With second_app_ends, a second app waits behind the first and terminates between two slices: the
+// end of the scan comes all the same.
+static bool test_late_window_lands_in_its_desktop(bool second_app_ends)
+{
+    if (!test_app_with_a_hidden_window()) return false;
+
+    // A desktop that is not on screen, so that nothing is flushed to the screen. The seam lists the window on it.
+    uint64_t sid = 0;
+    int count = 0;
+    uint64_t *list = display_space_list(display_manager_main_display_id(), &count);
+    for (int i = 0; list && i < count; ++i) {
+        if (space_is_user(list[i]) && !space_is_visible(list[i])) sid = list[i];
+    }
+    if (!sid) {
+        printf("                   no desktop off screen to look in\n");
+        test_app_free();
+        return false;
+    }
+
+    struct view *view = space_manager_find_view(&g_space_manager, sid);
+    view->layout = VIEW_BSP;
+    test_begin();
+
+    struct rule rule = {0};
+    rule.effects.manage = RULE_PROP_ON;
+    rule_set_flag(&rule, RULE_ROLE_VALID);
+    rule_set_flag(&rule, RULE_SUBROLE_VALID);
+    regcomp(&rule.role_regex, "^", REG_EXTENDED);
+    regcomp(&rule.subrole_regex, "^", REG_EXTENDED);
+    rule_add(&rule);
+
+    if (second_app_ends) {
+        static struct application second;
+        buf_push(g_window_manager.applications_to_scan, &second);
+        EVENT_HANDLER_WINDOW_SCAN(NULL, 0);                 // the first app's slice finds the window
+        buf_del(g_window_manager.applications_to_scan, 0); // the second terminates, as APPLICATION_TERMINATED does
+    } else {
+        event_loop_post(&g_event_loop, WINDOW_SCAN, NULL, 0);
+    }
+    test_handle_events();
+
+    struct window *window = window_manager_find_window(&g_window_manager, TEST_WINDOW_A);
+    bool landed = window && window_manager_find_managed_window(&g_window_manager, window) == view;
+
+    if (window && landed) {
+        view_remove_window_node(view, window);
+        window_manager_remove_managed_window(&g_window_manager, window->id);
+    }
+    view->layout = VIEW_FLOAT;
+    rule_remove_by_index(0);
+    return landed;
+}
+
+TEST_FUNC(window_found_late_is_in_its_desktop_before_a_visit,
+{
+    bool landed = test_late_window_lands_in_its_desktop(false);
+    TEST_CHECK(landed, true);
+    TEST_APP_FREE();
+});
+
+TEST_FUNC(window_found_late_is_in_its_desktop_when_the_last_app_ends_between_slices,
+{
+    bool landed = test_late_window_lands_in_its_desktop(true);
+    TEST_CHECK(landed, true);
+    TEST_APP_FREE();
+});
+
+// An app that terminates while its scan waits is taken off the list: it is freed.
+TEST_FUNC(app_that_exits_before_its_scan_leaves_the_scan_list,
+{
+    bool ready = test_app_with_a_hidden_window();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_begin();
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 1);
+        test_helper_kill();
+
+        bool forgotten = test_run_until(^{ return (bool) (test_process() == NULL); });
+        TEST_CHECK(forgotten, true);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 0);
+        TEST_APP_FREE();
+    }
+});
+
+// A slice ends once its time is up, at a chunk's end, and queues the next one.
+TEST_FUNC(window_scan_slice_ends_at_its_limit,
+{
+    bool ready = test_app_with_a_hidden_window();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        g_test_seam.scan_window_id = 0;
+        g_test_seam.scan_read_delay_us = 400; // 32 reads take 12.8 ms, past the 10 ms of a slice
+        test_begin();
+
+        EVENT_HANDLER_WINDOW_SCAN(NULL, 0);
+        TEST_CHECK(g_test_seam.scan_role_requests, WINDOW_SCAN_CHUNK);
+        TEST_CHECK(g_event_loop.head->next != NULL && g_event_loop.head->next->type == WINDOW_SCAN, true);
+
+        g_test_seam.scan_read_delay_us = 0;
+        test_handle_events();
+        TEST_CHECK(g_test_seam.scan_role_requests, WINDOW_SCAN_END);
+        TEST_APP_FREE();
+    }
+});
+
+// A yabairc that takes 0.3 s.
+static char *g_test_yabairc[3] = { "/bin/sleep", "0.3", NULL };
+
+// The scan waits for yabairc's shell to exit, here a shell that sleeps for 0.3 s.
+TEST_FUNC(window_scan_starts_after_yabairc,
+{
+    static struct application queued;
+    test_retry_init();
+    buf_push(g_window_manager.applications_to_scan, &queued);
+
+    pid_t pid = 0;
+    extern char **environ;
+    bool spawned = posix_spawn(&pid, g_test_yabairc[0], NULL, NULL, g_test_yabairc, environ) == 0;
+    TEST_CHECK(spawned, true);
+
+    if (spawned) {
+        CFAbsoluteTime start = CFAbsoluteTimeGetCurrent();
+        window_manager_scan_after_config(pid);
+
+        // The main run loop only, so that the event stays queued and is not handled here.
+        while (!g_event_loop.head->next && CFAbsoluteTimeGetCurrent() - start < 5.0) CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+        bool posted = g_event_loop.head->next != NULL;
+        double waited = CFAbsoluteTimeGetCurrent() - start;
+        TEST_CHECK(posted, true);
+        TEST_CHECK(waited >= 0.25, true);
+        TEST_CHECK(posted && g_event_loop.head->next->type == WINDOW_SCAN, true);
+
+        int status;
+        waitpid(pid, &status, 0);
+    }
+
+    buf_free(g_window_manager.applications_to_scan);
+    g_window_manager.applications_to_scan = NULL;
+    test_handle_events();
+});
+
+// An app that stops answering during a slice leaves the scan there: each further read would block yabai for the
+// whole messaging timeout. It stays on the refresh list, so an activation or a space change looks again.
+TEST_FUNC(window_scan_leaves_an_app_that_stops_answering_in_a_slice,
+{
+    bool ready = test_app();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
+        test_begin();
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 1);
+
+        // A scan that does not stop would take hours.
+        test_continue_at_timeout(5);
+        test_helper_stop();
+        EVENT_HANDLER_WINDOW_SCAN(NULL, 0);
+
+        TEST_CHECK(g_test_seam.attribute_timeouts, 1);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 0);
+        TEST_CHECK(g_event_loop.head->next == NULL, true);
+        TEST_CHECK(test_queue_length(), 1);
+        TEST_APP_FREE();
+    }
+});
+
+// A scan in slices goes on behind other events, and stops at the end of the element ids.
+TEST_FUNC(window_scan_in_slices_runs_to_the_end,
+{
+    bool ready = test_app_with_a_hidden_window();
+    TEST_CHECK(ready, true);
+    if (ready) {
+        g_test_seam.scan_window_id = 0;
+        test_begin();
+        event_loop_post(&g_event_loop, WINDOW_SCAN, NULL, 0);
+        test_handle_events();
+        TEST_CHECK(g_test_seam.scan_role_requests, WINDOW_SCAN_END);
+        TEST_CHECK(buf_len(g_window_manager.applications_to_scan), 0);
+
+        // Looked for again when the app is activated or the space changes, as before.
         TEST_CHECK(test_queue_length(), 1);
         TEST_APP_FREE();
     }

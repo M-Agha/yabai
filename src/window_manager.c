@@ -1485,6 +1485,13 @@ static void window_manager_refresh_application_later(struct window_manager *wm, 
     buf_push(wm->applications_to_refresh, application);
 }
 
+// NOTE: Only window_manager_begin queues an application, once for each process, so it is not on the list yet.
+static void window_manager_scan_later(struct window_manager *wm, struct application *application)
+{
+    application->scan_element_id = 0;
+    buf_push(wm->applications_to_scan, application);
+}
+
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules)
 {
     struct window *window = window_create(application, window_ref, window_id);
@@ -1661,6 +1668,76 @@ static uint32_t *window_manager_existing_application_window_list(struct applicat
     return space_list ? space_window_list_for_connection(space_list, space_count, application ? application->connection : 0, window_count, true) : NULL;
 }
 
+//
+// NOTE: Looks for the windows in window_list (a ts_buf) among the element ids from *element_id up to end,
+// adds each one it finds and takes it off the list. Returns false when the application stopped answering.
+//
+
+static bool window_manager_scan_element_ids(struct space_manager *sm, struct window_manager *wm, struct application *application, uint32_t **window_list, uint64_t *element_id, uint64_t end)
+{
+    bool answering = true;
+
+    CFMutableDataRef data_ref = CFDataCreateMutable(NULL, 0x14);
+    CFDataIncreaseLength(data_ref, 0x14);
+
+    uint8_t *data = CFDataGetMutableBytePtr(data_ref);
+    *(uint32_t *) (data + 0x0) = application->pid;
+    *(uint32_t *) (data + 0x8) = 0x636f636f;
+
+    for (; *element_id < end; ++*element_id) {
+        int app_window_list_len = ts_buf_len(*window_list);
+        if (app_window_list_len == 0) break;
+
+        memcpy(data+0xc, element_id, sizeof(uint64_t));
+        AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
+        if (!element_ref) continue;
+
+        const void *role = NULL;
+        AXError result = AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
+
+        //
+        // NOTE: An element_id that does not exist fails with kAXErrorInvalidUIElement. This error means that the
+        // application stopped answering, and every remaining element_id would block for the full messaging timeout.
+        //
+
+        if (result == kAXErrorCannotComplete) {
+            debug("%s: %s stopped answering, aborting workaround\n", __FUNCTION__, application->name);
+            CFRelease(element_ref);
+            answering = false;
+            break;
+        }
+
+        if (role) {
+            if (CFEqual(role, kAXWindowRole)) {
+                uint32_t element_wid = ax_window_id(element_ref);
+                bool matched = false;
+
+                if (element_wid != 0) {
+                    for (int i = 0; i < app_window_list_len; ++i) {
+                        if ((*window_list)[i] == element_wid) {
+                            matched = true;
+                            ts_buf_del(*window_list, i);
+                            break;
+                        }
+                    }
+                }
+
+                if (matched) {
+                    window_manager_create_and_add_window(sm, wm, application, CFRetain(element_ref), element_wid, false);
+                }
+            }
+
+            CFRelease(role);
+        }
+
+        CFRelease(element_ref);
+    }
+
+    CFRelease(data_ref);
+
+    return answering;
+}
+
 bool window_manager_add_existing_application_windows(struct space_manager *sm, struct window_manager *wm, struct application *application, int refresh_index)
 {
     bool result = false;
@@ -1702,7 +1779,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
     }
 
     if (global_window_count != window_count-empty_count) {
-        if (refresh_index == -1) {
+        if (refresh_index < 0) {
             bool missing_window = false;
             uint32_t *app_window_list = NULL;
 
@@ -1726,62 +1803,12 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                 // https://github.com/lwouis/alt-tab-macos/issues/1324#issuecomment-2631035482
                 //
 
-                CFMutableDataRef data_ref = CFDataCreateMutable(NULL, 0x14);
-                CFDataIncreaseLength(data_ref, 0x14);
-
-                uint8_t *data = CFDataGetMutableBytePtr(data_ref);
-                *(uint32_t *) (data + 0x0) = application->pid;
-                *(uint32_t *) (data + 0x8) = 0x636f636f;
-
-                for (uint64_t element_id = 0; element_id < 0x7fff; ++element_id) {
-                    int app_window_list_len = ts_buf_len(app_window_list);
-                    if (app_window_list_len == 0) break;
-
-                    memcpy(data+0xc, &element_id, sizeof(uint64_t));
-                    AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
-                    if (!element_ref) continue;
-
-                    const void *role = NULL;
-                    AXError result = AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
-
-                    //
-                    // NOTE: An element_id that does not exist fails with kAXErrorInvalidUIElement. This error means that the
-                    // application stopped answering, and every remaining element_id would block for the full messaging timeout.
-                    //
-
-                    if (result == kAXErrorCannotComplete) {
-                        debug("%s: %s stopped answering, aborting workaround\n", __FUNCTION__, application->name);
-                        CFRelease(element_ref);
-                        break;
-                    }
-
-                    if (role) {
-                        if (CFEqual(role, kAXWindowRole)) {
-                            uint32_t element_wid = ax_window_id(element_ref);
-                            bool matched = false;
-
-                            if (element_wid != 0) {
-                                for (int i = 0; i < app_window_list_len; ++i) {
-                                    if (app_window_list[i] == element_wid) {
-                                        matched = true;
-                                        ts_buf_del(app_window_list, i);
-                                        break;
-                                    }
-                                }
-                            }
-
-                            if (matched) {
-                                window_manager_create_and_add_window(sm, wm, application, CFRetain(element_ref), element_wid, false);
-                            }
-                        }
-
-                        CFRelease(role);
-                    }
-
-                    CFRelease(element_ref);
+                if (refresh_index == WINDOW_SCAN_LATER) {
+                    window_manager_scan_later(wm, application);
+                } else {
+                    uint64_t element_id = 0;
+                    window_manager_scan_element_ids(sm, wm, application, &app_window_list, &element_id, WINDOW_SCAN_END);
                 }
-
-                CFRelease(data_ref);
             }
 
             if (ts_buf_len(app_window_list) > 0) {
@@ -1807,7 +1834,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                 result = true;
             }
         }
-    } else if (refresh_index != -1 && !application->has_lost_window) {
+    } else if (refresh_index >= 0 && !application->has_lost_window) {
         debug("%s: all windows for %s are now resolved\n", __FUNCTION__, application->name);
         buf_del(wm->applications_to_refresh, refresh_index);
         result = true;
@@ -1825,6 +1852,70 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
     }
 
     return result;
+}
+
+//
+// NOTE: One slice of the scan that window_manager_begin left for later. Returns true when it is over for this
+// application: every window found (here or by a refresh meanwhile), every element id tried, or the application
+// stopped answering. A window still missing then stays on applications_to_refresh, as one the scan missed always did.
+//
+
+bool window_manager_scan_application_slice(struct space_manager *sm, struct window_manager *wm, struct application *application)
+{
+    int global_window_count;
+    uint32_t *global_window_list = window_manager_existing_application_window_list(application, &global_window_count);
+    if (!global_window_list) return true;
+
+    uint32_t *app_window_list = NULL;
+    for (int i = 0; i < global_window_count; ++i) {
+        if (!window_manager_find_window(wm, global_window_list[i])) ts_buf_push(app_window_list, global_window_list[i]);
+    }
+
+    if (ts_buf_len(app_window_list) == 0) return true;
+
+    //
+    // NOTE: A slice holds the event loop, so it ends once 10 ms have passed, checked every WINDOW_SCAN_CHUNK ids.
+    // A role read takes about 50 us; one read of a busy app can take longer, and that one cannot be split.
+    //
+
+    bool answering = true;
+    uint64_t deadline = read_os_timer() + read_os_freq() / 100;
+    while (answering && ts_buf_len(app_window_list) && application->scan_element_id < WINDOW_SCAN_END && read_os_timer() < deadline) {
+        uint64_t end = min(application->scan_element_id + WINDOW_SCAN_CHUNK, WINDOW_SCAN_END);
+        answering = window_manager_scan_element_ids(sm, wm, application, &app_window_list, &application->scan_element_id, end);
+    }
+
+    return !answering || ts_buf_len(app_window_list) == 0 || application->scan_element_id >= WINDOW_SCAN_END;
+}
+
+//
+// NOTE: The scan starts once yabairc has run: its first layout does not wait for the scan, and every rule it adds
+// applies to a window the scan finds, as it does to a window created then. A yabairc that never exits holds it back
+// for ten seconds at most.
+//
+
+void window_manager_scan_after_config(pid_t config_pid)
+{
+    if (!buf_len(g_window_manager.applications_to_scan)) return;
+
+    __block bool posted = false;
+    void (^post)(void) = ^{
+        if (posted) return;
+        posted = true;
+        event_loop_post(&g_event_loop, WINDOW_SCAN, NULL, 0);
+    };
+
+    dispatch_source_t source = config_pid > 0 ? dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, config_pid, DISPATCH_PROC_EXIT, dispatch_get_main_queue()) : NULL;
+    if (source) {
+        dispatch_source_set_event_handler(source, ^{
+            post();
+            dispatch_source_cancel(source);
+            dispatch_release(source);
+        });
+        dispatch_resume(source);
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (source ? 10 : 0) * NSEC_PER_SEC), dispatch_get_main_queue(), post);
 }
 
 enum window_op_error window_manager_set_window_insertion(struct space_manager *sm, struct window *window, int direction)
@@ -2869,7 +2960,7 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
 
             if (application) {
                 window_manager_add_application(wm, application);
-                window_manager_add_existing_application_windows(sm, wm, application, -1);
+                window_manager_add_existing_application_windows(sm, wm, application, WINDOW_SCAN_LATER);
             } else if (process->pid == g_process_manager.front_pid) {
 
                 //
