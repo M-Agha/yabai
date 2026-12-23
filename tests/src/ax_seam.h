@@ -52,6 +52,13 @@ static struct
     // No other element of the scan exists, and the app is not asked.
     bool made_up_scan;
 
+    // Of a made up scan: the id for which no element is made, and the id of an element that is not a window.
+    uint64_t scan_null_element_id;
+    uint64_t scan_other_element_id;
+
+    // The last element that the real scan made, with a reference of its own.
+    AXUIElementRef scan_last_element;
+
     // The frontmost app, and what happens right after yabai asked for it the next time.
     bool fake_front;
     ProcessSerialNumber front_psn;
@@ -87,9 +94,11 @@ static uint32_t test_window_for_element(AXUIElementRef ref)
 }
 
 static AXUIElementRef g_test_missing_element;
+static AXUIElementRef g_test_other_element;
 
 static void test_seam_reset(void)
 {
+    if (g_test_seam.scan_last_element) CFRelease(g_test_seam.scan_last_element);
     for (int i = 0; i < TEST_MAX_WINDOWS; ++i) {
         if (g_test_elements[i].ref) CFRelease(g_test_elements[i].ref);
     }
@@ -127,6 +136,13 @@ static AXError test_AXUIElementCopyAttributeValue(AXUIElementRef element, CFStri
     if (element == g_test_missing_element) {
         if (CFEqual(attribute, kAXRoleAttribute)) ++g_test_seam.scan_role_requests;
         return kAXErrorInvalidUIElement;
+    }
+
+    if (element == g_test_other_element) {
+        if (!CFEqual(attribute, kAXRoleAttribute)) return kAXErrorAttributeUnsupported;
+        ++g_test_seam.scan_role_requests;
+        *value = CFRetain(kAXApplicationRole);
+        return kAXErrorSuccess;
     }
 
     if (g_test_seam.window_list_error && CFEqual(attribute, kAXWindowsAttribute)) return g_test_seam.window_list_error;
@@ -175,10 +191,31 @@ AXUIElementRef test_AXUIElementCreateWithRemoteToken(CFDataRef data)
     memcpy(&pid, CFDataGetBytePtr(data), sizeof(pid));
     memcpy(&element_id, CFDataGetBytePtr(data) + 0xc, sizeof(element_id));
     if (g_test_seam.scan_window_id && element_id == g_test_seam.scan_element_id) return CFRetain(test_element_for_window(pid, g_test_seam.scan_window_id));
-    if (!g_test_seam.made_up_scan) return test_real_AXUIElementCreateWithRemoteToken(data);
+    if (!g_test_seam.made_up_scan) {
+        AXUIElementRef element = test_real_AXUIElementCreateWithRemoteToken(data);
+        if (g_test_seam.scan_last_element) CFRelease(g_test_seam.scan_last_element);
+        g_test_seam.scan_last_element = element ? CFRetain(element) : NULL;
+        return element;
+    }
+
+    if (g_test_seam.scan_null_element_id && element_id == g_test_seam.scan_null_element_id) return NULL;
+
+    if (g_test_seam.scan_other_element_id && element_id == g_test_seam.scan_other_element_id) {
+        if (!g_test_other_element) g_test_other_element = test_real_AXUIElementCreateWithRemoteToken(data);
+        return CFRetain(g_test_other_element);
+    }
 
     if (!g_test_missing_element) g_test_missing_element = test_real_AXUIElementCreateWithRemoteToken(data);
     return CFRetain(g_test_missing_element);
+}
+
+// The references to the made up elements of the scan, besides the seam's own.
+static int test_scan_references(void)
+{
+    int references = 0;
+    if (g_test_missing_element) references += (int) CFGetRetainCount(g_test_missing_element) - 1;
+    if (g_test_other_element)   references += (int) CFGetRetainCount(g_test_other_element) - 1;
+    return references;
 }
 #define _AXUIElementCreateWithRemoteToken test_AXUIElementCreateWithRemoteToken
 

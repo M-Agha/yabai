@@ -1739,6 +1739,7 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
 
                     memcpy(data+0xc, &element_id, sizeof(uint64_t));
                     AXUIElementRef element_ref = _AXUIElementCreateWithRemoteToken(data_ref);
+                    if (!element_ref) continue;
 
                     const void *role = NULL;
                     AXError result = AXUIElementCopyAttributeValue(element_ref, kAXRoleAttribute, &role);
@@ -1770,14 +1771,14 @@ bool window_manager_add_existing_application_windows(struct space_manager *sm, s
                             }
 
                             if (matched) {
-                                window_manager_create_and_add_window(sm, wm, application, element_ref, element_wid, false);
-                            } else {
-                                CFRelease(element_ref);
+                                window_manager_create_and_add_window(sm, wm, application, CFRetain(element_ref), element_wid, false);
                             }
                         }
 
                         CFRelease(role);
                     }
+
+                    CFRelease(element_ref);
                 }
 
                 CFRelease(data_ref);
