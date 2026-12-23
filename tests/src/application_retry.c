@@ -709,8 +709,12 @@ TEST_FUNC(window_scan_without_a_match_runs_to_the_end,
     if (ready) {
         test_add_window(&g_test_seam.server_windows, TEST_WINDOW_A);
         g_test_seam.made_up_scan = true;
+
+        // Every element the scan makes is the same one: each reference it does not give back stays on it.
+        CFIndex references = g_test_missing_element ? CFGetRetainCount(g_test_missing_element) : 1;
         test_look_for_windows(-1);
         TEST_CHECK(g_test_seam.scan_role_requests, 0x7fff);
+        TEST_CHECK((int) (CFGetRetainCount(g_test_missing_element) - references), 0);
         TEST_CHECK(test_queue_length(), 1);
         TEST_APP_FREE();
     }
