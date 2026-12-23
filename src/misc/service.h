@@ -30,6 +30,8 @@
     " 	     <key>Crashed</key>\n" \
     " 	     <true/>\n" \
     "    </dict>\n" \
+    "    <key>ThrottleInterval</key>\n" \
+    "    <integer>2</integer>\n" \
     "    <key>StandardOutPath</key>\n" \
     "    <string>/tmp/yabai_%s.out.log</string>\n" \
     "    <key>StandardErrorPath</key>\n" \

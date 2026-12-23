@@ -18,6 +18,7 @@ typedef TEST_SIG(function);
 #include "sa_focus_result.c"
 #include "mission_control_overlay.c"
 #include "application_retry.c"
+#include "service_plist.c"
 
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
@@ -62,7 +63,8 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_list_that_times_out_at_first_is_read_again) \
     TEST_ENTRY(app_without_a_window_list_is_not_asked_again) \
     TEST_ENTRY(lost_window_is_found_when_the_app_is_activated) \
-    TEST_ENTRY(lost_window_is_found_when_the_space_changes)
+    TEST_ENTRY(lost_window_is_found_when_the_space_changes) \
+    TEST_ENTRY(service_plist_restarts_within_two_seconds)
 
 static struct {
     char *name;
