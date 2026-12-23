@@ -472,8 +472,23 @@ bool scripting_addition_destroy_space(uint64_t sid)
     return sa_payload_send(SA_OPCODE_SPACE_DESTROY);
 }
 
+//
+// NOTE: A payload that found no way to move a space (none can, from macOS 27.2) does nothing when
+// asked to and answers nothing either way. Its attributes say whether it found one.
+//
+
+static bool scripting_addition_can_move_space(void)
+{
+    uint32_t attrib = 0;
+    char version[SA_SOCKET_BUFF_LEN] = {0};
+    uint32_t required_attrib = OSAX_ATTRIB_DOCK_SPACES | OSAX_ATTRIB_DPPM | OSAX_ATTRIB_MOV_SPACE;
+    return scripting_addition_request_handshake(version, &attrib) && (attrib & required_attrib) == required_attrib;
+}
+
 bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid, uint64_t src_prev_sid, bool focus)
 {
+    if (!scripting_addition_can_move_space()) return false;
+
     sa_payload_init();
     pack(src_sid);
     pack(dst_sid);
@@ -484,6 +499,8 @@ bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid
 
 bool scripting_addition_move_space_after_space(uint64_t src_sid, uint64_t dst_sid, bool focus)
 {
+    if (!scripting_addition_can_move_space()) return false;
+
     uint64_t dummy_sid = 0;
     sa_payload_init();
     pack(src_sid);

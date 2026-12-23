@@ -34,6 +34,7 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_visible_event_while_still_ordered_out)    \
     TEST_ENTRY(sa_space_focus_reports_payload_result)           \
     TEST_ENTRY(sa_other_requests_need_no_result)                \
+    TEST_ENTRY(sa_space_move_needs_a_payload_that_can_move)     \
     TEST_ENTRY(mission_control_overlay_on_macos27)              \
     TEST_ENTRY(mission_control_exit_waits_for_the_grace_period) \
     TEST_ENTRY(app_that_answers_at_start_has_its_windows) \
