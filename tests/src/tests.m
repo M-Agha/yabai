@@ -35,6 +35,13 @@ typedef TEST_SIG(function);
     TEST_ENTRY(sa_space_focus_reports_payload_result)           \
     TEST_ENTRY(sa_other_requests_need_no_result)                \
     TEST_ENTRY(sa_space_move_needs_a_payload_that_can_move)     \
+    TEST_ENTRY(sa_space_move_index_puts_the_space_after_its_anchor) \
+    TEST_ENTRY(sa_payload_can_move_a_space_only_with_its_function) \
+    TEST_ENTRY(sa_space_move_that_did_not_happen_fails)         \
+    TEST_ENTRY(sa_space_swap_that_did_not_happen_fails)         \
+    TEST_ENTRY(sa_space_sent_to_a_display_that_did_not_get_it_fails) \
+    TEST_ENTRY(sa_dock_list_is_read_again_only_through_its_selector) \
+    TEST_ENTRY(sa_dock_list_is_read_again_once_after_the_move_is_applied) \
     TEST_ENTRY(mission_control_overlay_on_macos27)              \
     TEST_ENTRY(mission_control_exit_waits_for_the_grace_period) \
     TEST_ENTRY(app_that_answers_at_start_has_its_windows) \

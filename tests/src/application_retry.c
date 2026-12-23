@@ -84,7 +84,7 @@ static void test_retry_init(void)
     static bool initialized;
     if (!initialized) {
         g_connection = SLSMainConnectionID();
-        ts_init(MEGABYTES(8));
+        if (!g_temp_storage.size) ts_init(MEGABYTES(8));
         window_manager_init(&g_window_manager);
         table_init(&g_process_manager.process, 125, hash_psn, compare_psn);
 

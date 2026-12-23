@@ -473,21 +473,63 @@ bool scripting_addition_destroy_space(uint64_t sid)
 }
 
 //
-// NOTE: A payload that found no way to move a space (none can, from macOS 27.2) does nothing when
-// asked to and answers nothing either way. Its attributes say whether it found one.
+// NOTE: A payload that found no way to move a space does nothing when asked to and answers nothing
+// either way. Its attributes say whether it found one. From macOS 27.2 it moves a space through
+// SkyLight, as the Dock does, and needs nothing else of the Dock for it.
 //
+
+static bool scripting_addition_moves_space_by_display_index(void)
+{
+    NSOperatingSystemVersion os_version = [[NSProcessInfo processInfo] operatingSystemVersion];
+    return os_version.majorVersion > 27 || (os_version.majorVersion == 27 && os_version.minorVersion >= 2);
+}
 
 static bool scripting_addition_can_move_space(void)
 {
     uint32_t attrib = 0;
     char version[SA_SOCKET_BUFF_LEN] = {0};
-    uint32_t required_attrib = OSAX_ATTRIB_DOCK_SPACES | OSAX_ATTRIB_DPPM | OSAX_ATTRIB_MOV_SPACE;
+    uint32_t required_attrib = scripting_addition_moves_space_by_display_index()
+                             ? OSAX_ATTRIB_MOV_SPACE
+                             : OSAX_ATTRIB_DOCK_SPACES | OSAX_ATTRIB_DPPM | OSAX_ATTRIB_MOV_SPACE;
     return scripting_addition_request_handshake(version, &attrib) && (attrib & required_attrib) == required_attrib;
+}
+
+//
+// NOTE: The index on the display that puts sid right after anchor_sid. It counts every space of the display,
+// full-screen ones included, from 0, as the list SLSCopyManagedDisplaySpaces gives does, and leaves sid itself
+// out, as it is no longer in its old place once it moves. The Dock computes its own the same way: the index of
+// the anchor in the display's spaces, plus one, or the end when there is no anchor.
+//
+
+uint32_t scripting_addition_space_index_after(uint64_t *space_list, int space_count, uint64_t sid, uint64_t anchor_sid)
+{
+    uint32_t index = 0;
+    for (int i = 0; i < space_count; ++i) {
+        if (space_list[i] == sid) continue;
+        ++index;
+        if (space_list[i] == anchor_sid) return index;
+    }
+    return index;
+}
+
+static bool scripting_addition_move_space_to_index(uint64_t sid, uint64_t anchor_sid)
+{
+    int space_count = 0;
+    uint64_t *space_list = display_space_list(space_display_id(anchor_sid), &space_count);
+    if (!space_list) return false;
+
+    uint32_t index = scripting_addition_space_index_after(space_list, space_count, sid, anchor_sid);
+    sa_payload_init();
+    pack(sid);
+    pack(anchor_sid);
+    pack(index);
+    return sa_payload_send(SA_OPCODE_SPACE_MOVE_TO_INDEX);
 }
 
 bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid, uint64_t src_prev_sid, bool focus)
 {
     if (!scripting_addition_can_move_space()) return false;
+    if (scripting_addition_moves_space_by_display_index()) return scripting_addition_move_space_to_index(src_sid, dst_sid);
 
     sa_payload_init();
     pack(src_sid);
@@ -500,6 +542,7 @@ bool scripting_addition_move_space_to_display(uint64_t src_sid, uint64_t dst_sid
 bool scripting_addition_move_space_after_space(uint64_t src_sid, uint64_t dst_sid, bool focus)
 {
     if (!scripting_addition_can_move_space()) return false;
+    if (scripting_addition_moves_space_by_display_index()) return scripting_addition_move_space_to_index(src_sid, dst_sid);
 
     uint64_t dummy_sid = 0;
     sa_payload_init();

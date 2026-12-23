@@ -1822,6 +1822,8 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot move space because mission-control is active.\n");
                 } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                     daemon_fail(rsp, "cannot move space due to an error with the scripting-addition.\n");
+                } else if (result == SPACE_OP_ERROR_NOT_MOVED) {
+                    daemon_fail(rsp, "cannot move space: the scripting-addition answered, but the desktop is not where it was sent.\n");
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_SWAP)) {
@@ -1836,6 +1838,8 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot swap space because mission-control is active.\n");
                 } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                     daemon_fail(rsp, "cannot swap space due to an error with the scripting-addition.\n");
+                } else if (result == SPACE_OP_ERROR_NOT_MOVED) {
+                    daemon_fail(rsp, "cannot swap space: the scripting-addition answered, but the desktop is not where it was sent.\n");
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_DISPLAY)) {
@@ -1856,6 +1860,8 @@ static void handle_domain_space(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "cannot send space to display because mission-control is active.\n");
                 } else if (result == SPACE_OP_ERROR_SCRIPTING_ADDITION) {
                     daemon_fail(rsp, "cannot send space to display due to an error with the scripting-addition.\n");
+                } else if (result == SPACE_OP_ERROR_NOT_MOVED) {
+                    daemon_fail(rsp, "cannot send space to display: the scripting-addition answered, but the desktop is not where it was sent.\n");
                 }
             }
         } else if (token_equals(command, COMMAND_SPACE_CREATE)) {

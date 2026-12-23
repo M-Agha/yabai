@@ -83,6 +83,8 @@ static id dp_desktop_picture_manager;
 static uint64_t add_space_fp;
 static uint64_t remove_space_fp;
 static uint64_t move_space_fp;
+static bool move_space_by_display_index;
+static CGError (*move_space_to_display_index_fp)(int cid, uint64_t sid, CFStringRef display_uuid, uint32_t index);
 static uint64_t set_front_window_fp;
 static uint64_t animation_time_addr;
 static bool macOSSequoia;
@@ -365,6 +367,17 @@ static void init_instances()
 #endif
     }
 
+    //
+    // NOTE: From macOS 27.2 the Dock moves a space through SkyLight itself: its callers pass the connection,
+    // the space, the UUID of the display and the index to insert it at on that display.
+    //
+
+    move_space_by_display_index = os_version.majorVersion > 27 || (os_version.majorVersion == 27 && os_version.minorVersion >= 2);
+    if (move_space_by_display_index) {
+        move_space_to_display_index_fp = dlsym(RTLD_DEFAULT, "SLSMoveManagedSpaceToDisplayIndex");
+        if (!move_space_to_display_index_fp) NSLog(@"[yabai-sa] failed to get pointer to SLSMoveManagedSpaceToDisplayIndex..");
+    }
+
     uint64_t set_front_window_addr = hex_find_seq(baseaddr + get_set_front_window_offset(os_version), get_set_front_window_pattern(os_version));
     if (set_front_window_addr == 0x0) {
         NSLog(@"[yabai-sa] failed to get pointer to setFrontWindow function..");
@@ -522,6 +535,27 @@ static void do_space_move(char *message)
 
     CFRelease(source_display_uuid);
     CFRelease(dest_display_uuid);
+}
+
+static void do_space_move_to_index(char *message)
+{
+    if (!move_space_to_display_index_fp) return;
+
+    uint64_t space_id, anchor_space_id;
+    unpack(space_id);
+    unpack(anchor_space_id);
+
+    uint32_t index;
+    unpack(index);
+
+    CFStringRef display_uuid = SLSCopyManagedDisplayForSpace(SLSMainConnectionID(), anchor_space_id);
+    if (!display_uuid) return;
+
+    osax_move_space_to_display_index(SLSMainConnectionID(), space_id, display_uuid, index, dock_spaces,
+                                     move_space_to_display_index_fp, SLSCopyManagedDisplayForSpace,
+                                     ^(void (^block)(void)) { dispatch_sync(dispatch_get_main_queue(), block); });
+
+    CFRelease(display_uuid);
 }
 
 typedef void (*remove_space_call)(id space, id display_space, id dock_spaces, uint64_t space_id1, uint64_t space_id2);
@@ -987,7 +1021,7 @@ static void do_handshake(int sockfd)
     if (dp_desktop_picture_manager != nil) attrib |= OSAX_ATTRIB_DPPM;
     if (add_space_fp)                      attrib |= OSAX_ATTRIB_ADD_SPACE;
     if (remove_space_fp)                   attrib |= OSAX_ATTRIB_REM_SPACE;
-    if (move_space_fp)                     attrib |= OSAX_ATTRIB_MOV_SPACE;
+    if (osax_can_move_space(move_space_by_display_index, move_space_to_display_index_fp != NULL, move_space_fp != 0)) attrib |= OSAX_ATTRIB_MOV_SPACE;
     if (set_front_window_fp)               attrib |= OSAX_ATTRIB_SET_WINDOW;
     if (animation_time_addr)               attrib |= OSAX_ATTRIB_ANIM_TIME;
 
@@ -1065,6 +1099,9 @@ static void handle_message(int sockfd, char *message)
     } break;
     case SA_OPCODE_WINDOW_TO_SPACE: {
         do_window_move_to_space(message);
+    } break;
+    case SA_OPCODE_SPACE_MOVE_TO_INDEX: {
+        do_space_move_to_index(message);
     } break;
     }
 }
