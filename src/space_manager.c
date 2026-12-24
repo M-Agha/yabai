@@ -798,6 +798,21 @@ static enum space_op_error space_manager_swap_space_with_space_on_display(uint32
     return SPACE_OP_ERROR_SUCCESS;
 }
 
+//
+// NOTE: The payload answers a move whether or not the space moved, so read the order again. On macOS 27.2
+// the payload answers once the server has handled the move, so the first read normally holds it; the old
+// road answers sooner, and 0.5 s is the bound for both.
+//
+
+static bool space_manager_space_order_holds(bool (^holds)(void))
+{
+    for (int i = 0; i < 25; ++i) {
+        if (holds()) return true;
+        usleep(20000);
+    }
+    return false;
+}
+
 enum space_op_error space_manager_swap_space_with_space(uint64_t acting_sid, uint64_t selector_sid)
 {
     bool is_in_mc = mission_control_is_active();
@@ -845,7 +860,13 @@ enum space_op_error space_manager_swap_space_with_space(uint64_t acting_sid, uin
         }
     }
 
-    return success ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    if (!success) return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+
+    bool swapped = space_manager_space_order_holds(^{
+        return (bool) (space_manager_mission_control_index(acting_sid) == selector_mci && space_manager_mission_control_index(selector_sid) == acting_mci);
+    });
+
+    return swapped ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_NOT_MOVED;
 }
 
 enum space_op_error space_manager_move_space_to_space(uint64_t acting_sid, uint64_t selector_sid)
@@ -870,6 +891,7 @@ enum space_op_error space_manager_move_space_to_space(uint64_t acting_sid, uint6
 
     bool acting_sid_is_first = !acting_prev_sid || acting_prev_did != acting_did;
     bool selector_sid_is_first = !selector_prev_sid || selector_prev_did != selector_did;
+    int selector_mci = space_manager_mission_control_index(selector_sid);
     bool success = true;
 
     if (acting_sid_is_first && !selector_sid_is_first) {
@@ -885,7 +907,13 @@ enum space_op_error space_manager_move_space_to_space(uint64_t acting_sid, uint6
         }
     }
 
-    return success ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_SCRIPTING_ADDITION;
+    if (!success) return SPACE_OP_ERROR_SCRIPTING_ADDITION;
+
+    bool moved = space_manager_space_order_holds(^{
+        return (bool) (space_manager_mission_control_index(acting_sid) == selector_mci);
+    });
+
+    return moved ? SPACE_OP_ERROR_SUCCESS : SPACE_OP_ERROR_NOT_MOVED;
 }
 
 enum space_op_error space_manager_move_space_to_display(struct space_manager *sm, uint64_t sid, uint32_t did)
@@ -912,6 +940,8 @@ enum space_op_error space_manager_move_space_to_display(struct space_manager *sm
     bool focus_space = sid == space_manager_active_space();
 
     if (scripting_addition_move_space_to_display(sid, d_sid,  focus_space ? space_manager_prev_space(sid) : 0, focus_space ? 1 : 0)) {
+        if (!space_manager_space_order_holds(^{ return (bool) (space_display_id(sid) == did); })) return SPACE_OP_ERROR_NOT_MOVED;
+
         space_manager_mark_view_invalid(sm, sid);
         if (focus_space) {
             space_manager_focus_space(sid);

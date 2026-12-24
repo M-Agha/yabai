@@ -363,7 +363,7 @@ int main(int argc, char **argv)
         error("yabai: could not start message loop! abort..\n");
     }
 
-    exec_config_file(g_config_file, sizeof(g_config_file));
+    window_manager_scan_after_config(exec_config_file(g_config_file, sizeof(g_config_file)));
 
     [NSApp run];
 

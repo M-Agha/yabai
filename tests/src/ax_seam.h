@@ -52,6 +52,9 @@ static struct
     // No other element of the scan exists, and the app is not asked.
     bool made_up_scan;
 
+    // Each role read of an element that does not exist takes this long, as in a busy app.
+    useconds_t scan_read_delay_us;
+
     // Of a made up scan: the id for which no element is made, and the id of an element that is not a window.
     uint64_t scan_null_element_id;
     uint64_t scan_other_element_id;
@@ -134,6 +137,7 @@ static AXError test_AXObserverRemoveNotification(AXObserverRef observer, AXUIEle
 static AXError test_AXUIElementCopyAttributeValue(AXUIElementRef element, CFStringRef attribute, CFTypeRef *value)
 {
     if (element == g_test_missing_element) {
+        if (g_test_seam.scan_read_delay_us) usleep(g_test_seam.scan_read_delay_us);
         if (CFEqual(attribute, kAXRoleAttribute)) ++g_test_seam.scan_role_requests;
         return kAXErrorInvalidUIElement;
     }

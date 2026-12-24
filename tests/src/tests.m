@@ -18,6 +18,7 @@ typedef TEST_SIG(function);
 #include "sa_focus_result.c"
 #include "mission_control_overlay.c"
 #include "application_retry.c"
+#include "service_plist.c"
 
 #define TEST_ENTRY(name) { #name, test_##name },
 #define TEST_LIST                                              \
@@ -33,6 +34,14 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_visible_event_while_still_ordered_out)    \
     TEST_ENTRY(sa_space_focus_reports_payload_result)           \
     TEST_ENTRY(sa_other_requests_need_no_result)                \
+    TEST_ENTRY(sa_space_move_needs_a_payload_that_can_move)     \
+    TEST_ENTRY(sa_space_move_index_puts_the_space_after_its_anchor) \
+    TEST_ENTRY(sa_payload_can_move_a_space_only_with_its_function) \
+    TEST_ENTRY(sa_space_move_that_did_not_happen_fails)         \
+    TEST_ENTRY(sa_space_swap_that_did_not_happen_fails)         \
+    TEST_ENTRY(sa_space_sent_to_a_display_that_did_not_get_it_fails) \
+    TEST_ENTRY(sa_dock_list_is_read_again_only_through_its_selector) \
+    TEST_ENTRY(sa_dock_list_is_read_again_once_after_the_move_is_applied) \
     TEST_ENTRY(mission_control_overlay_on_macos27)              \
     TEST_ENTRY(mission_control_exit_waits_for_the_grace_period) \
     TEST_ENTRY(app_that_answers_at_start_has_its_windows) \
@@ -52,6 +61,16 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_scan_stops_when_the_app_stops_answering) \
     TEST_ENTRY(window_scan_goes_past_invalid_elements) \
     TEST_ENTRY(window_scan_without_a_match_runs_to_the_end) \
+    TEST_ENTRY(window_scan_at_start_waits_for_the_first_layout) \
+    TEST_ENTRY(window_found_after_the_start_takes_its_rules) \
+    TEST_ENTRY(window_scan_in_slices_runs_to_the_end) \
+    TEST_ENTRY(window_scan_leaves_an_app_that_stops_answering_in_a_slice) \
+    TEST_ENTRY(window_list_complete_at_start_leaves_the_refresh_list_alone) \
+    TEST_ENTRY(window_found_late_is_in_its_desktop_before_a_visit) \
+    TEST_ENTRY(window_found_late_is_in_its_desktop_when_the_last_app_ends_between_slices) \
+    TEST_ENTRY(app_that_exits_before_its_scan_leaves_the_scan_list) \
+    TEST_ENTRY(window_scan_slice_ends_at_its_limit) \
+    TEST_ENTRY(window_scan_starts_after_yabairc) \
     TEST_ENTRY(window_of_an_app_that_hangs_is_looked_for_later) \
     TEST_ENTRY(window_of_an_app_that_hangs_half_way_is_looked_for_later) \
     TEST_ENTRY(window_scan_that_stops_after_a_lost_window_queues_once) \
@@ -62,7 +81,8 @@ typedef TEST_SIG(function);
     TEST_ENTRY(window_list_that_times_out_at_first_is_read_again) \
     TEST_ENTRY(app_without_a_window_list_is_not_asked_again) \
     TEST_ENTRY(lost_window_is_found_when_the_app_is_activated) \
-    TEST_ENTRY(lost_window_is_found_when_the_space_changes)
+    TEST_ENTRY(lost_window_is_found_when_the_space_changes) \
+    TEST_ENTRY(service_plist_restarts_within_two_seconds)
 
 static struct {
     char *name;
